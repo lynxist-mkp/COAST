@@ -1,0 +1,14 @@
+name: mevis
+family: mevis
+supported_splits: [train, valid, valid_u]
+split_aliases:
+  valu: valid_u
+expression_templates:
+  - video_datas/mevis/{split}/meta_expressions.json
+  - video_datas/mevis/{split}
+frame_templates:
+  - video_datas/mevis/{split}/JPEGImages/{video}
+annotation_templates:
+  - video_datas/mevis/{split}/mask_dict.pkl
+  - video_datas/mevis/{split}/mask_dict.json
+gt_policy: skip_missing_gt

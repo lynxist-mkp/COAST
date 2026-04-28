@@ -1,0 +1,8 @@
+name: lisa
+stage2: lisa
+model_path: ${model_root}/xinlai/LISA-7B-v1
+sam2:
+  enabled: true
+  config: src/third_parts/sam2/sam2_configs/sam2_hiera_l.yaml
+  checkpoint: ${model_root}/facebook/sam2-hiera-large/sam2_hiera_large.pt
+  device: cuda

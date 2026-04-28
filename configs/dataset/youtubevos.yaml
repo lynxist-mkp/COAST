@@ -1,0 +1,13 @@
+name: youtubevos
+family: ytvos
+supported_splits: [train, valid]
+split_aliases:
+  val: valid
+expression_templates:
+  - video_datas/youtubevos/{split}/meta_expressions.json
+  - video_datas/youtubevos/meta_expressions/{split}/meta_expressions.json
+frame_templates:
+  - video_datas/youtubevos/{split}/JPEGImages/{video}
+annotation_templates:
+  - video_datas/youtubevos/{split}/Annotations
+gt_policy: skip_missing_gt

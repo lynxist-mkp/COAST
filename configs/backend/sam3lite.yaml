@@ -1,0 +1,8 @@
+name: sam3lite
+stage2: sam3lite
+model_path: ${model_root}/SAM3Lite
+sam2:
+  enabled: false
+  config: ""
+  checkpoint: ""
+  device: cuda

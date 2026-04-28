@@ -1,0 +1,8 @@
+name: mllm-sam2
+stage2: mllm-sam2
+model_path: ${model_root}/Qwen/Qwen3-VL-4B-Instruct
+sam2:
+  enabled: true
+  config: src/third_parts/sam2/sam2_configs/sam2_hiera_l.yaml
+  checkpoint: ${model_root}/facebook/sam2-hiera-large/sam2_hiera_large.pt
+  device: cuda

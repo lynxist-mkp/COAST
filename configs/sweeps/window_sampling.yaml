@@ -1,0 +1,10 @@
+jobs:
+  - experiment: paper/mevis_v1_main
+    overrides:
+      method.window_select: window_topk
+      method.clip_sampling: score
+      method.clip_sampling_min_gap: 2
+  - experiment: paper/mevis_v1_main
+    overrides:
+      method.clip_sampling: uniform
+      method.clip_sampling_min_gap: 0

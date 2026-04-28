@@ -1,0 +1,11 @@
+name: revos
+family: revos
+supported_splits: [train, valid]
+split_aliases:
+  val: valid
+expression_templates:
+  - video_datas/revos/{split}/meta_expressions.json
+frame_templates:
+  - video_datas/revos/{video}
+annotation_templates: []
+gt_policy: optional

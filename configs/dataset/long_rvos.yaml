@@ -1,0 +1,12 @@
+name: long_rvos
+family: long_rvos
+supported_splits: [train, valid]
+split_aliases:
+  val: valid
+expression_templates:
+  - video_datas/long_rvos/{split}/meta_expressions.json
+frame_templates:
+  - video_datas/long_rvos/{split}/JPEGImages/{video}
+annotation_templates:
+  - video_datas/long_rvos/{split}/Annotations
+gt_policy: skip_missing_gt

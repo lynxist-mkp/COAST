@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+runs/
+artifacts/
+logs/
+configs/local.yaml
+keys/*.txt
+!keys/.gitkeep

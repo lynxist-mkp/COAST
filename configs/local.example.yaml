@@ -1,0 +1,4 @@
+paths:
+  data_root: /path/to/momentSegSa2Va/data
+  model_root: /mnt/csip-500/share/fuyijun/AI-ModelScope
+  output_root: /path/to/coast/runs

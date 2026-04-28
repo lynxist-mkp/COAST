@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coast-refvos"
+version = "0.1.0"
+description = "COAST: reproducible and extensible RefVOS experiment toolkit."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "pyyaml>=6.0.2",
+]
+
+[project.optional-dependencies]
+torch-cu128 = [
+    "torch>=2.7",
+    "torchvision>=0.22",
+]
+flash-attn = [
+    "flash-attn>=2.7",
+]
+
+[project.scripts]
+coast = "coast.cli:main"
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["coast", "coast.*"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]

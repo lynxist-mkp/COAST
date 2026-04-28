@@ -1,0 +1,15 @@
+name: davis17
+family: davis
+supported_splits: [train, valid]
+split_aliases:
+  val: valid
+expression_templates:
+  - video_datas/davis17/meta_expressions/{split}/meta_expressions.json
+  - video_datas/davis17/meta_expressions/{split}
+frame_templates:
+  - video_datas/davis17/{split}/JPEGImages/{video}
+  - video_datas/davis17/{split}/JPEGImages/480p/{video}
+  - video_datas/davis17/{split}/JPEGImages/720p/{video}
+annotation_templates:
+  - video_datas/davis17/{split}/Annotations
+gt_policy: skip_missing_gt

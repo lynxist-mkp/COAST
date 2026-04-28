@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from coast.config import ConfigError, load_yaml, project_config_dir, resolve_split
+
+TEXT_KEYS = ("expression", "exp", "sentence", "text", "description", "content", "query", "caption")
+
+
+@dataclass(frozen=True)
+class SampleEntry:
+    dataset: str
+    video: str
+    exp_id: str
+    sentence: str
+    frame_dir: Path
+    frame_names: list[str]
+    anno_ids: list[int | str] | None
+
+
+def sample_key(sample: SampleEntry) -> str:
+    return f"{sample.dataset}/{sample.video}/{sample.exp_id}"
+
+
+def canonical_split(dataset_name: str, split: str, project_root: Path | None = None) -> str:
+    root = (project_root or Path.cwd()).resolve()
+    payload = load_yaml(project_config_dir(root) / "dataset" / f"{dataset_name}.yaml")
+    return resolve_split(payload, split)
+
+
+def extract_text(entry: MappingLike) -> str | None:
+    for key in TEXT_KEYS:
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    sentences = entry.get("sentences")
+    if isinstance(sentences, list) and sentences:
+        first = sentences[0]
+        if isinstance(first, str):
+            return first.strip()
+        if isinstance(first, dict):
+            return extract_text(first)
+    return None
+
+
+class MappingLike(dict):
+    pass
+
+
+def _load_videos(dataset_root: Path, dataset_payload: dict[str, Any], split: str) -> dict[str, Any]:
+    tried: list[str] = []
+    for template in dataset_payload["expression_templates"]:
+        candidate = dataset_root / template.format(split=split)
+        tried.append(str(candidate))
+        if candidate.is_file():
+            content = json.loads(candidate.read_text())
+            return content.get("videos", content) if isinstance(content, dict) else {str(i): v for i, v in enumerate(content)}
+        if candidate.is_dir():
+            json_files = sorted(candidate.glob("*.json"))
+            if json_files:
+                content = json.loads(json_files[0].read_text())
+                return content.get("videos", content) if isinstance(content, dict) else {str(i): v for i, v in enumerate(content)}
+    raise FileNotFoundError(f"Could not find expressions for {dataset_payload['name']}; tried: {tried}")
+
+
+def _resolve_frame_dir(dataset_root: Path, payload: dict[str, Any], split: str, video: str) -> Path | None:
+    for template in payload["frame_templates"]:
+        candidate = dataset_root / template.format(split=split, video=video)
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def collect_samples(
+    dataset_name: str,
+    dataset_root: Path,
+    split: str,
+    *,
+    project_root: Path | None = None,
+) -> list[SampleEntry]:
+    root = (project_root or Path.cwd()).resolve()
+    payload = load_yaml(project_config_dir(root) / "dataset" / f"{dataset_name}.yaml")
+    split = resolve_split(payload, split)
+    videos = _load_videos(dataset_root, payload, split)
+    samples: list[SampleEntry] = []
+    for video, video_data in videos.items():
+        if not isinstance(video_data, dict):
+            continue
+        frame_dir = _resolve_frame_dir(dataset_root, payload, split, str(video))
+        if frame_dir is None:
+            continue
+        frame_names = [str(x) for x in video_data.get("frames", [])]
+        expressions = video_data.get("expressions", {})
+        if not isinstance(expressions, dict):
+            continue
+        for exp_id, raw_entry in expressions.items():
+            entry = raw_entry if isinstance(raw_entry, dict) else {"expression": str(raw_entry)}
+            sentence = extract_text(MappingLike(entry))
+            if not sentence:
+                continue
+            anno_ids = entry.get("anno_id")
+            samples.append(
+                SampleEntry(
+                    dataset=dataset_name,
+                    video=str(video),
+                    exp_id=str(exp_id),
+                    sentence=sentence,
+                    frame_dir=frame_dir,
+                    frame_names=frame_names,
+                    anno_ids=list(anno_ids) if isinstance(anno_ids, list) else ([anno_ids] if anno_ids is not None else None),
+                )
+            )
+    if not samples:
+        raise ConfigError(f"No samples found for {dataset_name}/{split}")
+    return samples
+
+
+__all__ = ["SampleEntry", "canonical_split", "collect_samples", "sample_key"]
