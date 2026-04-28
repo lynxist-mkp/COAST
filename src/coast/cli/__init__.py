@@ -14,6 +14,8 @@ import numpy as np
 from coast.config import ConfigError, load_resolved_config, normalize_data_root, write_resolved_config
 from coast.datasets import check_dataset_assets, collect_samples, filter_samples, sample_key
 from coast.env.gpu import check_gpu_runtime
+from coast.evaluation import build_ground_truth, compute_sample_metrics, load_gt_resources, resize_volume_nearest
+from coast.evaluation import summarize_metrics as summarize_metric_values
 from coast.methods.stage1 import StageOneResult, artifact_name, run_stage1
 from coast.models import validate_model_registry
 from coast.reports import analyze_runs, write_summary
@@ -42,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--scoring-mode", choices=["fake", "from-json", "qframe"], default=None)
     run.add_argument("--scores-file", default=None, help="JSON scores file for --scoring-mode from-json.")
     run.add_argument("--max-samples", type=int, default=None, help="Deterministically limit selected samples.")
+    run.add_argument("--ignore-missing-keys", action="store_true", help="Allow paper presets to run without their keys file.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
 
     sweep = sub.add_parser("sweep", help="Resolve a sweep config.")
@@ -191,7 +194,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     run_dir = Path(cfg.paths.output_root) / exp_name / run_id
     write_resolved_config(cfg, run_dir / "config.resolved.yaml")
     samples = collect_samples(cfg.dataset.name, Path(cfg.paths.data_root), cfg.dataset.split)
-    keys_file = _existing_keys_file(cfg.dataset.keys_file, Path.cwd())
+    keys_file = _resolve_keys_file(cfg.dataset.keys_file, Path.cwd(), ignore_missing=args.ignore_missing_keys)
     samples = filter_samples(samples, keys_file=keys_file, project_root=Path.cwd(), max_samples=args.max_samples)
     selected = [sample_key(sample) for sample in samples]
     (run_dir / "logs").mkdir(parents=True, exist_ok=True)
@@ -241,16 +244,25 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0
     if stage == "stage2":
         segmenter = build_segmenter(cfg)
-        stage1_completed, stage1_failed, stage2_completed, stage2_failed = _run_stage2_samples(
+        gt_resources = (
+            load_gt_resources([cfg.dataset.name], Path(cfg.paths.data_root), cfg.dataset.split)
+            if cfg.runtime.eval_metrics
+            else {}
+        )
+        stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt = _run_stage2_samples(
             samples=samples,
+            run_dir=run_dir,
             stage1_artifact_dir=run_dir / "artifacts" / "stage1",
             stage2_artifact_dir=run_dir / "artifacts" / "stage2",
+            metrics_path=run_dir / "metrics.jsonl",
             state=state,
             cfg=cfg,
             scorer=scorer,
             segmenter=segmenter,
+            gt_resources=gt_resources,
         )
         state.save()
+        metrics_summary = summarize_metric_values(state.metrics)
         summary = {
             "count": len(selected),
             "stage": "stage2",
@@ -260,9 +272,14 @@ def cmd_run(args: argparse.Namespace) -> int:
             "stage2_failed": stage2_failed,
             "stage2_backend": cfg.backend.name,
             "sam2_enabled": bool(cfg.backend.sam2.enabled),
+            "metrics_count": metrics_summary.get("count", 0),
+            "missing_gt": missing_gt,
             "method": cfg.method.name,
             "scoring_mode": scoring_mode,
         }
+        for metric_name in ("J", "F", "J&F"):
+            if metric_name in metrics_summary:
+                summary[metric_name] = metrics_summary[metric_name]
         (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
         print(json.dumps({"run_dir": str(run_dir), **summary}, indent=2, ensure_ascii=False))
         return 1 if stage1_failed or stage2_failed else 0
@@ -270,12 +287,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _existing_keys_file(keys_file: str | None, project_root: Path) -> str | None:
+def _resolve_keys_file(keys_file: str | None, project_root: Path, *, ignore_missing: bool = False) -> str | None:
     if not keys_file:
         return None
     path = Path(keys_file).expanduser()
     resolved = path if path.is_absolute() else project_root / path
-    return str(resolved) if resolved.is_file() else None
+    if resolved.is_file():
+        return str(resolved)
+    if ignore_missing:
+        return None
+    raise ConfigError(f"Selected keys file is missing: {resolved}")
 
 
 def _run_stage1_samples(
@@ -340,17 +361,21 @@ def _load_sample_frames(sample) -> list[object]:
 def _run_stage2_samples(
     *,
     samples,
+    run_dir: Path,
     stage1_artifact_dir: Path,
     stage2_artifact_dir: Path,
+    metrics_path: Path,
     state: RunState,
     cfg,
     scorer: object,
     segmenter,
-) -> tuple[int, int, int, int]:
+    gt_resources: dict[str, dict],
+) -> tuple[int, int, int, int, int]:
     stage1_completed = 0
     stage1_failed = 0
     stage2_completed = 0
     stage2_failed = 0
+    missing_gt = 0
     for sample in samples:
         key = sample_key(sample)
         sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
@@ -359,6 +384,8 @@ def _run_stage2_samples(
             state.record_completed(key)
             stage1_completed += 1
             stage2_completed += 1
+            if cfg.runtime.eval_metrics and key in state.skips and state.skips[key] == "missing_gt":
+                missing_gt += 1
             continue
         try:
             stage1_artifact = stage1_artifact_dir / artifact_name(key)
@@ -419,10 +446,49 @@ def _run_stage2_samples(
             result.write_json(result_path)
             state.record_completed(key)
             stage2_completed += 1
+            if cfg.runtime.eval_metrics:
+                metric = _compute_stage2_metric(
+                    sample=sample,
+                    prediction_path=full_mask_path or clip_mask_path,
+                    gt_resources=gt_resources,
+                )
+                if metric is None:
+                    state.record_skip(key, "missing_gt")
+                    missing_gt += 1
+                else:
+                    if key not in state.metrics:
+                        _append_metric(metrics_path, key, sample, metric, full_mask_path or clip_mask_path, run_dir)
+                    state.record_metric(key, metric)
         except Exception as exc:
             state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
             stage2_failed += 1
-    return stage1_completed, stage1_failed, stage2_completed, stage2_failed
+    return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+
+
+def _compute_stage2_metric(*, sample, prediction_path: Path, gt_resources: dict[str, dict]) -> dict[str, float] | None:
+    gt = build_ground_truth(sample, gt_resources.get(sample.dataset))
+    if gt is None:
+        return None
+    pred = np.load(prediction_path)
+    pred = resize_volume_nearest(pred, int(gt.shape[1]), int(gt.shape[2]))
+    if pred.shape[0] != gt.shape[0]:
+        return None
+    return compute_sample_metrics(gt, pred)
+
+
+def _append_metric(metrics_path: Path, key: str, sample, metric: dict[str, float], mask_path: Path, run_dir: Path) -> None:
+    payload = {
+        "sample_key": key,
+        "dataset": sample.dataset,
+        "video": sample.video,
+        "exp_id": sample.exp_id,
+        "J": metric["J"],
+        "F": metric["F"],
+        "J&F": metric["J&F"],
+        "mask_path": str(mask_path.relative_to(run_dir)),
+    }
+    with metrics_path.open("a") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
 def build_segmenter(cfg):

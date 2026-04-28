@@ -35,16 +35,44 @@ Dry-run:
 uv run coast run --experiment paper/mevis_v1_main --dry-run
 ```
 
+Paper key file:
+
+`paper/mevis_v1_main` declares `keys/mevis_v1.txt`. Full paper reproduction
+expects this file to exist and contain one `dataset/video/exp_id` key per line.
+`coast run` fails fast when the configured key file is missing. For smoke runs
+that intentionally ignore the paper key set, pass `--ignore-missing-keys` and
+use `--max-samples`.
+
 Stage1 planning run:
 
 ```bash
-uv run coast run --experiment paper/mevis_v1_main --stage stage1 --run-id smoke
+uv run coast run --experiment paper/mevis_v1_main --stage stage1 --run-id smoke --max-samples 1 --ignore-missing-keys
 ```
 
 This stage writes one JSON file per sample under `artifacts/stage1/`. The
-default scorer is `fake`, and `from-json` is available for deterministic score
-fixtures. Real LongCLIP/QFrame loading is intentionally deferred to the next
-migration stage.
+default scorer is `fake`, `from-json` is available for deterministic score
+fixtures, and `qframe` runs real LongCLIP scoring.
+
+Stage2 GPU smoke:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 \
+COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope \
+COAST_DATA_ROOT=/mnt/csip-500/share/fuyijun/momentSegSa2Va/data/video_datas \
+COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP \
+COAST_OUTPUT_ROOT=/mnt/csip-500/share/fuyijun/COAST/runs \
+uv run coast run --experiment paper/mevis_v1_main \
+  --stage stage2 --scoring-mode qframe --backend sa2va \
+  --max-samples 5 --run-id mevis_stage2_5samples --ignore-missing-keys
+```
+
+Set `CUDA_VISIBLE_DEVICES` explicitly on shared machines. COAST does not yet
+auto-select the emptiest GPU, and background vLLM/LISA processes can consume
+enough memory to make Sa2VA/SAM2 fail.
+
+When GT is available, Stage2 writes metrics to `metrics.jsonl`, `state.json`,
+and `summary.json`. Missing GT samples are counted as `missing_gt` and are not
+included in aggregate `J`, `F`, or `J&F`.
 
 Stable comparison preset:
 

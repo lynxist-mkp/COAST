@@ -95,6 +95,39 @@ def test_run_dry_run_writes_resolved_config(tmp_path: Path) -> None:
     assert payload["method"]["clip_sampling_min_gap"] == 2
 
 
+def test_run_fails_when_paper_keys_file_is_missing_unless_ignored(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    (frame_dir / "00000.jpg").write_bytes(b"fake")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps({"videos": {"vid1": {"frames": ["00000"], "expressions": {"0": {"exp": "object"}}}}})
+    )
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(data_root),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    missing = run_cli("run", "--experiment", "paper/mevis_v1_main", "--stage", "init", cwd=Path.cwd(), env=env)
+    ignored = run_cli(
+        "run",
+        "--experiment",
+        "paper/mevis_v1_main",
+        "--stage",
+        "init",
+        "--ignore-missing-keys",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert missing.returncode == 2
+    assert "Selected keys file is missing" in missing.stderr
+    assert ignored.returncode == 0, ignored.stderr
+
+
 def test_qframe_dry_run_resolves_without_importing_torch(tmp_path: Path) -> None:
     env = {
         "PYTHONPATH": str(Path.cwd() / "src"),
@@ -148,6 +181,7 @@ def test_qframe_run_fails_fast_when_runtime_is_unavailable(tmp_path: Path) -> No
         "qframe",
         "--run-id",
         "qframe",
+        "--ignore-missing-keys",
         cwd=Path.cwd(),
         env=env,
     )
@@ -196,6 +230,7 @@ def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(
         "stage1",
         "--run-id",
         "smoke",
+        "--ignore-missing-keys",
         cwd=Path.cwd(),
         env=env,
     )
@@ -207,6 +242,7 @@ def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(
         "stage1",
         "--run-id",
         "smoke",
+        "--ignore-missing-keys",
         cwd=Path.cwd(),
         env=env,
     )
@@ -243,11 +279,14 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
                 "videos": {
                     "vid1": {
                         "frames": [f"{idx:05d}" for idx in range(8)],
-                        "expressions": {"0": {"exp": "the dog jumps and then sits"}},
+                        "expressions": {"0": {"exp": "the dog jumps and then sits", "anno_id": [1]}},
                     }
                 }
             }
         )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)]})
     )
     monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
     monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
@@ -280,10 +319,26 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
             "stage2",
             "--max-samples",
             "1",
+            "--ignore-missing-keys",
+        ]
+    )
+    second_exit_code = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "stage2",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
         ]
     )
 
     assert exit_code == 0
+    assert second_exit_code == 0
     _ = capsys.readouterr()
     run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "stage2"
     result_path = run_dir / "artifacts" / "stage2" / "mevis__vid1__0" / "result.json"
@@ -296,6 +351,17 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
     assert summary["stage2_completed"] == 1
     assert summary["stage2_failed"] == 0
     assert summary["stage2_backend"] == "sa2va"
+    assert summary["metrics_count"] == 1
+    assert summary["J"] == 1.0
+    assert summary["F"] == 1.0
+    assert summary["J&F"] == 1.0
+    metric_lines = (run_dir / "metrics.jsonl").read_text().splitlines()
+    assert len(metric_lines) == 1
+    metric = json.loads(metric_lines[0])
+    assert metric["sample_key"] == "mevis/vid1/0"
+    assert metric["mask_path"].endswith("full_masks.npy")
+    state = json.loads((run_dir / "state.json").read_text())
+    assert state["metrics"]["mevis/vid1/0"]["J&F"] == 1.0
 
 
 def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypatch) -> None:
@@ -342,6 +408,7 @@ def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypat
             "stage2_fail",
             "--max-samples",
             "1",
+            "--ignore-missing-keys",
         ]
     )
 
