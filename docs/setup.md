@@ -12,10 +12,14 @@ For GPU experiments, use the scripted uv flow:
 UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 ```
 
-This installs `torch>=2.7`, `torchvision>=0.22`, `pillow>=10`, and `vllm>=0.10`
-with `uv pip --torch-backend=auto`. FlashAttention is installed separately from
-a matching Dao-AILab official GitHub release wheel; COAST does not silently
-compile it from source. To override uv backend selection, set
+This installs the current official-wheel-compatible GPU window:
+`torch>=2.7,<2.9`, `torchvision>=0.22,<0.24`, `ftfy>=6.3`, `pillow>=10`,
+`setuptools<81`, and `vllm>=0.10,<0.11` with `uv pip --torch-backend=auto`.
+These upper bounds keep COAST inside Dao-AILab's official FlashAttention v2.8.3
+wheel matrix; they are not tied to one GPU architecture. `ftfy` and
+`setuptools<81` satisfy Long-CLIP tokenizer/runtime imports. FlashAttention is
+installed separately from a matching official GitHub release wheel, and COAST
+does not silently compile it from source. To override uv backend selection, set
 `UV_TORCH_BACKEND=cu128`, `cu129`, or `cu130`.
 
 Set `COAST_SKIP_FLASH_ATTN=1` only for debugging. `coast doctor --strict-gpu`

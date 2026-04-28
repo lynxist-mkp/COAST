@@ -27,11 +27,14 @@ prebuilt path.
 UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 ```
 
-`scripts/env/sync_gpu.sh` installs `torch>=2.7`, `torchvision>=0.22`,
-`pillow>=10`, and `vllm>=0.10` with `uv pip --torch-backend=auto`. It then
-installs FlashAttention only from a matching Dao-AILab official GitHub release
-wheel. If no prebuilt wheel exists for the active torch/CUDA/Python/ABI
-combination, the script fails instead of compiling from source silently.
+`scripts/env/sync_gpu.sh` installs an official-wheel-compatible GPU window:
+`torch>=2.7,<2.9`, `torchvision>=0.22,<0.24`, `ftfy>=6.3`, `pillow>=10`,
+`setuptools<81`, and `vllm>=0.10,<0.11` with `uv pip --torch-backend=auto`.
+The upper bounds are not GPU-architecture locks; they keep the environment
+inside Dao-AILab's official FlashAttention v2.8.3 wheel matrix. `ftfy` and
+`setuptools<81` satisfy Long-CLIP tokenizer/runtime imports. If no prebuilt
+wheel exists for the active torch/CUDA/Python/ABI combination, the script fails
+instead of compiling from source silently.
 
 COAST does not commit local absolute paths. Set paths through env vars:
 

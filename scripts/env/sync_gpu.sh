@@ -18,7 +18,7 @@ run_cmd() {
 }
 
 run_cmd uv sync --group dev
-run_cmd uv pip install "torch>=2.7" "torchvision>=0.22" "pillow>=10" "vllm>=0.10" "--torch-backend=${TORCH_BACKEND}"
+run_cmd uv pip install "torch>=2.7,<2.9" "torchvision>=0.22,<0.24" "ftfy>=6.3" "pillow>=10" "setuptools<81" "vllm>=0.10,<0.11" "--torch-backend=${TORCH_BACKEND}"
 
 if [[ "${COAST_SKIP_FLASH_ATTN:-0}" == "1" ]]; then
   echo "COAST_SKIP_FLASH_ATTN=1: skipping FlashAttention prebuilt wheel install"
