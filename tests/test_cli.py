@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+
 
 def run_cli(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -222,3 +224,131 @@ def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(
     assert summary["stage1_failed"] == 0
     assert summary["mean_selected_frames"] == 5
     assert (run_dir / "selected_keys.txt").read_text().strip() == "mevis/vid1/0"
+
+
+def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, capsys) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits"}},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class FakeSegmenter:
+        def predict_clip_masks(self, frames, text):
+            return {
+                "masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8),
+                "prediction_text": f"fake:{text}",
+            }
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FakeSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: np.ones(
+            (len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "stage2",
+            "--max-samples",
+            "1",
+        ]
+    )
+
+    assert exit_code == 0
+    _ = capsys.readouterr()
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "stage2"
+    result_path = run_dir / "artifacts" / "stage2" / "mevis__vid1__0" / "result.json"
+    assert result_path.exists()
+    payload = json.loads(result_path.read_text())
+    assert payload["clip_indices"] == [2, 3, 4, 5, 6]
+    assert (run_dir / "artifacts" / "stage2" / "mevis__vid1__0" / "clip_masks.npy").exists()
+    assert (run_dir / "artifacts" / "stage2" / "mevis__vid1__0" / "full_masks.npy").exists()
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["stage2_completed"] == 1
+    assert summary["stage2_failed"] == 0
+    assert summary["stage2_backend"] == "sa2va"
+
+
+def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog"}},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class FailingSegmenter:
+        def predict_clip_masks(self, frames, text):
+            raise RuntimeError("backend failed")
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FailingSegmenter())
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "stage2_fail",
+            "--max-samples",
+            "1",
+        ]
+    )
+
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "stage2_fail"
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert exit_code == 1
+    assert summary["stage1_completed"] == 1
+    assert summary["stage1_failed"] == 0
+    assert summary["stage2_completed"] == 0
+    assert summary["stage2_failed"] == 1

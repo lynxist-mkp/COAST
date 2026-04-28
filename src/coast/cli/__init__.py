@@ -9,14 +9,17 @@ from dataclasses import replace
 from pathlib import Path
 from time import strftime
 
+import numpy as np
+
 from coast.config import ConfigError, load_resolved_config, normalize_data_root, write_resolved_config
-from coast.datasets import check_dataset_assets, collect_samples, sample_key
+from coast.datasets import check_dataset_assets, collect_samples, filter_samples, sample_key
 from coast.env.gpu import check_gpu_runtime
-from coast.methods.stage1 import artifact_name, run_stage1
+from coast.methods.stage1 import StageOneResult, artifact_name, run_stage1
 from coast.models import validate_model_registry
 from coast.reports import analyze_runs, write_summary
 from coast.scoring import FakeScorer, JsonScoreProvider
 from coast.scoring.qframe import QFrameScorer, resolve_longclip_checkpoint, resolve_longclip_root, validate_longclip_repo
+from coast.segmentation import StageTwoResult, normalize_masks_array, sample_artifact_dir_name
 from coast.tracking import RunState
 
 
@@ -35,9 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--split", default=None, help="Dataset split or alias.")
     run.add_argument("--backend", default=None, help="Backend preset name.")
     run.add_argument("--run-id", default=None, help="Run id. Defaults to a timestamp.")
-    run.add_argument("--stage", choices=["init", "stage1"], default=None, help="Execution stage.")
+    run.add_argument("--stage", choices=["init", "stage1", "stage2"], default=None, help="Execution stage.")
     run.add_argument("--scoring-mode", choices=["fake", "from-json", "qframe"], default=None)
     run.add_argument("--scores-file", default=None, help="JSON scores file for --scoring-mode from-json.")
+    run.add_argument("--max-samples", type=int, default=None, help="Deterministically limit selected samples.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
 
     sweep = sub.add_parser("sweep", help="Resolve a sweep config.")
@@ -106,6 +110,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"frames={'ok' if report.frames_ok else 'missing'} "
                 f"annotations={'ok' if report.annotations_ok else 'missing'}"
             )
+        try:
+            from coast.segmentation.sa2va import validate_sa2va_model_path
+
+            validate_sa2va_model_path(Path(cfg.backend.model_path))
+            print(f"stage2: sa2va: ok ({cfg.backend.model_path})")
+        except Exception as exc:
+            print(f"stage2: sa2va: missing ({cfg.backend.model_path}) {exc}")
+        sam2_config = Path(cfg.backend.sam2.config)
+        sam2_checkpoint = Path(cfg.backend.sam2.checkpoint)
+        sam2_ok = sam2_config.is_file() and sam2_checkpoint.is_file()
+        print(
+            f"stage2: sam2: {'ok' if sam2_ok else 'missing'} "
+            f"(config={sam2_config}, checkpoint={sam2_checkpoint})"
+        )
+        try:
+            import third_parts.sam2.build_sam  # noqa: F401
+
+            print("stage2: sam2_vendor: ok")
+        except Exception as exc:
+            print(f"stage2: sam2_vendor: missing ({exc})")
     try:
         import torch  # type: ignore
 
@@ -161,12 +185,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     stage = cfg.runtime.stage
     scoring_mode = cfg.runtime.scoring_mode
     scores_file = cfg.runtime.scores_file
-    scorer = _build_scorer(scoring_mode, scores_file, cfg) if stage == "stage1" else None
+    scorer = _build_scorer(scoring_mode, scores_file, cfg) if stage in {"stage1", "stage2"} else None
     run_id = args.run_id or strftime("%Y%m%d_%H%M%S")
     exp_name = cfg.experiment.replace("/", "_")
     run_dir = Path(cfg.paths.output_root) / exp_name / run_id
     write_resolved_config(cfg, run_dir / "config.resolved.yaml")
     samples = collect_samples(cfg.dataset.name, Path(cfg.paths.data_root), cfg.dataset.split)
+    keys_file = _existing_keys_file(cfg.dataset.keys_file, Path.cwd())
+    samples = filter_samples(samples, keys_file=keys_file, project_root=Path.cwd(), max_samples=args.max_samples)
     selected = [sample_key(sample) for sample in samples]
     (run_dir / "logs").mkdir(parents=True, exist_ok=True)
     (run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
@@ -189,22 +215,14 @@ def cmd_run(args: argparse.Namespace) -> int:
             state = existing
     state.save()
     if stage == "stage1":
-        completed = 0
-        failed = 0
-        selected_lengths: list[int] = []
-        artifact_dir = run_dir / "artifacts" / "stage1"
-        for sample in samples:
-            key = sample_key(sample)
-            try:
-                result = run_stage1(sample, method=cfg.method, scorer=scorer)
-                result.write_json(artifact_dir / artifact_name(key))
-                state.record_completed(key)
-                completed += 1
-                selected_lengths.append(len(result.selected_clip_indices))
-            except Exception as exc:
-                state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
-                failed += 1
-        state.save()
+        completed, failed, selected_lengths = _run_stage1_samples(
+            samples=samples,
+            artifact_dir=run_dir / "artifacts" / "stage1",
+            state=state,
+            cfg=cfg,
+            scorer=scorer,
+            reuse_existing=False,
+        )
         summary = {
             "count": len(selected),
             "stage": "stage1",
@@ -221,8 +239,204 @@ def cmd_run(args: argparse.Namespace) -> int:
         (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
         print(json.dumps({"run_dir": str(run_dir), **summary}, indent=2, ensure_ascii=False))
         return 0
+    if stage == "stage2":
+        segmenter = build_segmenter(cfg)
+        stage1_completed, stage1_failed, stage2_completed, stage2_failed = _run_stage2_samples(
+            samples=samples,
+            stage1_artifact_dir=run_dir / "artifacts" / "stage1",
+            stage2_artifact_dir=run_dir / "artifacts" / "stage2",
+            state=state,
+            cfg=cfg,
+            scorer=scorer,
+            segmenter=segmenter,
+        )
+        state.save()
+        summary = {
+            "count": len(selected),
+            "stage": "stage2",
+            "stage1_completed": stage1_completed,
+            "stage1_failed": stage1_failed,
+            "stage2_completed": stage2_completed,
+            "stage2_failed": stage2_failed,
+            "stage2_backend": cfg.backend.name,
+            "sam2_enabled": bool(cfg.backend.sam2.enabled),
+            "method": cfg.method.name,
+            "scoring_mode": scoring_mode,
+        }
+        (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+        print(json.dumps({"run_dir": str(run_dir), **summary}, indent=2, ensure_ascii=False))
+        return 1 if stage1_failed or stage2_failed else 0
     print(json.dumps({"run_dir": str(run_dir), "selected": len(selected), "status": "initialized"}, indent=2))
     return 0
+
+
+def _existing_keys_file(keys_file: str | None, project_root: Path) -> str | None:
+    if not keys_file:
+        return None
+    path = Path(keys_file).expanduser()
+    resolved = path if path.is_absolute() else project_root / path
+    return str(resolved) if resolved.is_file() else None
+
+
+def _run_stage1_samples(
+    *,
+    samples,
+    artifact_dir: Path,
+    state: RunState,
+    cfg,
+    scorer: object,
+    reuse_existing: bool,
+) -> tuple[int, int, list[int]]:
+    completed = 0
+    failed = 0
+    selected_lengths: list[int] = []
+    for sample in samples:
+        key = sample_key(sample)
+        artifact_path = artifact_dir / artifact_name(key)
+        try:
+            if reuse_existing and artifact_path.is_file():
+                result = StageOneResult.from_dict(json.loads(artifact_path.read_text()))
+            else:
+                result = run_stage1(sample, method=cfg.method, scorer=scorer)
+                result.write_json(artifact_path)
+            state.record_completed(key)
+            completed += 1
+            selected_lengths.append(len(result.selected_clip_indices))
+        except Exception as exc:
+            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+            failed += 1
+    state.save()
+    return completed, failed, selected_lengths
+
+
+def _resolve_frame_path(sample, frame_index: int) -> Path:
+    if frame_index < 0 or frame_index >= len(sample.frame_names):
+        raise IndexError(f"Frame index out of range for {sample_key(sample)}: {frame_index}")
+    name = sample.frame_names[frame_index]
+    raw = sample.frame_dir / name
+    candidates = [raw]
+    if raw.suffix:
+        candidates.append(raw.with_suffix(raw.suffix.lower()))
+    else:
+        candidates.extend(raw.with_suffix(ext) for ext in (".jpg", ".jpeg", ".png"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"Frame image not found for {sample_key(sample)}: {name}")
+
+
+def _load_sample_frames(sample) -> list[object]:
+    try:
+        from PIL import Image
+    except Exception as exc:  # pragma: no cover - optional GPU/runtime dependency
+        raise ConfigError("Stage2 requires pillow/PIL. Run `scripts/env/sync_gpu.sh`.") from exc
+    frames = []
+    for idx in range(len(sample.frame_names)):
+        with Image.open(_resolve_frame_path(sample, idx)) as image:
+            frames.append(image.convert("RGB"))
+    return frames
+
+
+def _run_stage2_samples(
+    *,
+    samples,
+    stage1_artifact_dir: Path,
+    stage2_artifact_dir: Path,
+    state: RunState,
+    cfg,
+    scorer: object,
+    segmenter,
+) -> tuple[int, int, int, int]:
+    stage1_completed = 0
+    stage1_failed = 0
+    stage2_completed = 0
+    stage2_failed = 0
+    for sample in samples:
+        key = sample_key(sample)
+        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+        result_path = sample_dir / "result.json"
+        if cfg.runtime.resume and result_path.is_file():
+            state.record_completed(key)
+            stage1_completed += 1
+            stage2_completed += 1
+            continue
+        try:
+            stage1_artifact = stage1_artifact_dir / artifact_name(key)
+            if stage1_artifact.is_file():
+                stage1_result = StageOneResult.from_dict(json.loads(stage1_artifact.read_text()))
+            else:
+                stage1_result = run_stage1(sample, method=cfg.method, scorer=scorer)
+                stage1_result.write_json(stage1_artifact)
+        except Exception as exc:
+            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+            stage1_failed += 1
+            stage2_failed += 1
+            continue
+        stage1_completed += 1
+        try:
+            frames = _load_sample_frames(sample)
+            clip_indices = [idx for idx in stage1_result.selected_clip_indices if 0 <= idx < len(frames)]
+            if not clip_indices:
+                raise RuntimeError("Stage1 selected no valid clip frames")
+            clip_frames = [frames[idx] for idx in clip_indices]
+            prediction = segmenter.predict_clip_masks(clip_frames, sample.sentence)
+            raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
+            clip_masks = normalize_masks_array(raw_masks)
+            if clip_masks is None:
+                raise RuntimeError("Stage2 backend returned invalid clip masks")
+            sample_dir.mkdir(parents=True, exist_ok=True)
+            clip_mask_path = sample_dir / "clip_masks.npy"
+            np.save(clip_mask_path, clip_masks)
+            full_mask_path: Path | None = None
+            warnings: list[str] = []
+            if cfg.backend.sam2.enabled:
+                full_masks = propagate_with_sam2(
+                    frames=frames,
+                    clip_indices=clip_indices,
+                    clip_masks=clip_masks,
+                    sam2_config=cfg.backend.sam2.config,
+                    sam2_checkpoint=cfg.backend.sam2.checkpoint,
+                    device=cfg.backend.sam2.device,
+                )
+                if full_masks is None:
+                    raise RuntimeError("SAM2 propagation returned no full-video masks")
+                full_mask_path = sample_dir / "full_masks.npy"
+                np.save(full_mask_path, normalize_masks_array(full_masks))
+            else:
+                warnings.append("sam2_disabled")
+            result = StageTwoResult(
+                sample_key=key,
+                backend=cfg.backend.name,
+                stage1_artifact=str(stage1_artifact.relative_to(stage1_artifact.parents[2])),
+                clip_indices=clip_indices,
+                clip_mask_path=str(clip_mask_path.relative_to(stage1_artifact.parents[2])),
+                full_mask_path=(str(full_mask_path.relative_to(stage1_artifact.parents[2])) if full_mask_path else None),
+                prediction_text=str(prediction.get("prediction_text") or prediction.get("prediction") or "")
+                if isinstance(prediction, dict)
+                else "",
+                warnings=warnings,
+            )
+            result.write_json(result_path)
+            state.record_completed(key)
+            stage2_completed += 1
+        except Exception as exc:
+            state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+            stage2_failed += 1
+    return stage1_completed, stage1_failed, stage2_completed, stage2_failed
+
+
+def build_segmenter(cfg):
+    if cfg.backend.name != "sa2va":
+        raise ConfigError(f"Stage2 currently supports only backend=sa2va, got {cfg.backend.name!r}")
+    from coast.segmentation.sa2va import Sa2VASegmenter
+
+    return Sa2VASegmenter(model_path=Path(cfg.backend.model_path))
+
+
+def propagate_with_sam2(**kwargs):
+    from coast.segmentation.sam2 import propagate_with_sam2 as _propagate_with_sam2
+
+    return _propagate_with_sam2(**kwargs)
 
 
 def _build_scorer(scoring_mode: str, scores_file: str | None, cfg=None) -> object:

@@ -22,6 +22,10 @@ def test_pyproject_uses_architecture_neutral_gpu_extra() -> None:
     assert "torch>=2.7,<2.9" in optional["gpu"]
     assert "torchvision>=0.22,<0.24" in optional["gpu"]
     assert "ftfy>=6.3" in optional["gpu"]
+    assert "transformers>=4.56,<5" in optional["gpu"]
+    assert "qwen-vl-utils>=0.0.11" in optional["gpu"]
+    assert "hydra-core>=1.3" in optional["gpu"]
+    assert "omegaconf>=2.3" in optional["gpu"]
     assert "setuptools<81" in optional["gpu"]
     assert "vllm>=0.10,<0.11" in optional["gpu"]
     assert "https://download.pytorch.org" not in Path("pyproject.toml").read_text()
@@ -76,6 +80,10 @@ def test_sync_gpu_dry_run_prints_uv_torch_backend_auto() -> None:
     assert "--torch-backend=auto" in result.stdout
     assert "torch>=2.7,<2.9" in result.stdout
     assert "ftfy>=6.3" in result.stdout
+    assert "transformers>=4.56,<5" in result.stdout
+    assert "qwen-vl-utils>=0.0.11" in result.stdout
+    assert "hydra-core>=1.3" in result.stdout
+    assert "omegaconf>=2.3" in result.stdout
     assert "setuptools<81" in result.stdout
     assert "vllm>=0.10,<0.11" in result.stdout
     assert "install_flash_attn_prebuilt.py" in result.stdout

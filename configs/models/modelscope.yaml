@@ -23,6 +23,7 @@ longclip_l:
 sam2_hiera_large:
   path: ${model_root}/facebook/sam2-hiera-large
   files:
+    - sam2_hiera_l.yaml
     - sam2_hiera_large.pt
   description: SAM2 large video propagation checkpoint.
 

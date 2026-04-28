@@ -37,6 +37,41 @@ def sample_key(sample: SampleEntry) -> str:
     return f"{sample.dataset}/{sample.video}/{sample.exp_id}"
 
 
+def _resolve_keys_file(keys_file: str, project_root: Path) -> Path:
+    path = Path(keys_file).expanduser()
+    if path.is_absolute():
+        return path
+    return project_root / path
+
+
+def filter_samples(
+    samples: list[SampleEntry],
+    *,
+    keys_file: str | None = None,
+    project_root: Path | None = None,
+    max_samples: int | None = None,
+) -> list[SampleEntry]:
+    filtered = list(samples)
+    root = (project_root or Path.cwd()).resolve()
+    if keys_file:
+        path = _resolve_keys_file(keys_file, root)
+        if not path.is_file():
+            raise ConfigError(f"Selected keys file is missing: {path}")
+        selected = {
+            line.strip()
+            for line in path.read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        filtered = [sample for sample in filtered if sample_key(sample) in selected]
+    if max_samples is not None:
+        if max_samples < 1:
+            raise ConfigError("--max-samples must be >= 1")
+        filtered = filtered[:max_samples]
+    if not filtered:
+        raise ConfigError("No samples remain after key/max-samples filtering")
+    return filtered
+
+
 def canonical_split(dataset_name: str, split: str, project_root: Path | None = None) -> str:
     root = (project_root or Path.cwd()).resolve()
     payload = load_yaml(project_config_dir(root) / "dataset" / f"{dataset_name}.yaml")
@@ -187,5 +222,6 @@ __all__ = [
     "canonical_split",
     "check_dataset_assets",
     "collect_samples",
+    "filter_samples",
     "sample_key",
 ]

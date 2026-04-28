@@ -74,7 +74,7 @@ def check_gpu_runtime(
     except Exception as exc:
         issues.append(f"torch: missing ({exc})")
 
-    for package_name in ("vllm", "flash_attn"):
+    for package_name in ("vllm", "flash_attn", "transformers", "qwen_vl_utils", "hydra", "omegaconf"):
         try:
             module = _import_package(package_name, import_module)
             version = getattr(module, "__version__", "available")

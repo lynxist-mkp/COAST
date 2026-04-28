@@ -9,6 +9,7 @@ description = "COAST: reproducible and extensible RefVOS experiment toolkit."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
+    "numpy>=1.26",
     "packaging>=24",
     "pyyaml>=6.0.2",
 ]
@@ -18,8 +19,13 @@ gpu = [
     "torch>=2.7,<2.9",
     "torchvision>=0.22,<0.24",
     "ftfy>=6.3",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
     "pillow>=10",
+    "qwen-vl-utils>=0.0.11",
     "setuptools<81",
+    "tqdm>=4.67",
+    "transformers>=4.56,<5",
     "vllm>=0.10,<0.11",
 ]
 
@@ -31,7 +37,10 @@ coast = "coast.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["coast", "coast.*"]
+include = ["coast", "coast.*", "third_parts", "third_parts.*"]
+
+[tool.setuptools.package-data]
+"third_parts.sam2" = ["sam2_configs/*.yaml", "csrc/*.cu"]
 
 [dependency-groups]
 dev = [
