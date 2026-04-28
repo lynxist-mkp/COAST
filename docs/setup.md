@@ -1,15 +1,25 @@
 # Setup
 
-COAST separates core Python dependencies from GPU-specific packages.
+COAST separates CPU-safe project dependencies from the GPU runtime stack.
 
 ```bash
 uv sync --group dev
-uv sync --extra torch-cu128
-uv sync --extra flash-attn
 ```
 
-`flash-attn` is optional. COAST should keep `mllm_attn_impl=auto` semantics in
-model code and fall back to PyTorch SDPA when FlashAttention is unavailable.
+For GPU experiments, use the scripted uv flow:
+
+```bash
+UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
+```
+
+This installs `torch>=2.7`, `torchvision>=0.22`, `pillow>=10`, and `vllm>=0.10`
+with `uv pip --torch-backend=auto`. FlashAttention is installed separately from
+a matching Dao-AILab official GitHub release wheel; COAST does not silently
+compile it from source. To override uv backend selection, set
+`UV_TORCH_BACKEND=cu128`, `cu129`, or `cu130`.
+
+Set `COAST_SKIP_FLASH_ATTN=1` only for debugging. `coast doctor --strict-gpu`
+will report that as an incomplete performance environment.
 
 Required local paths:
 
@@ -25,6 +35,12 @@ export COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP
 
 Use `configs/local.example.yaml` as the template for machine-local settings.
 Do not commit `configs/local.yaml`.
+
+Strict GPU validation:
+
+```bash
+uv run coast doctor --strict-gpu
+```
 
 The current ModelScope registry is `configs/models/modelscope.yaml`. It expects
 these local assets under `COAST_MODEL_ROOT`:

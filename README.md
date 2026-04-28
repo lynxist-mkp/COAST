@@ -13,18 +13,25 @@ LongCLIP/QFrame + WindowTop-k + score-aware sampling(g=2)
 
 ## Setup
 
-Core install is architecture-neutral:
+Core install is CPU-safe and keeps GPU packages out of the base environment:
 
 ```bash
 uv sync --group dev
 ```
 
-GPU extras are explicit and optional:
+GPU experiments should use the scripted uv flow. It lets uv select the PyTorch
+CUDA backend from the installed driver and installs vLLM from its official
+prebuilt path.
 
 ```bash
-uv sync --extra torch-cu128
-uv sync --extra flash-attn
+UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 ```
+
+`scripts/env/sync_gpu.sh` installs `torch>=2.7`, `torchvision>=0.22`,
+`pillow>=10`, and `vllm>=0.10` with `uv pip --torch-backend=auto`. It then
+installs FlashAttention only from a matching Dao-AILab official GitHub release
+wheel. If no prebuilt wheel exists for the active torch/CUDA/Python/ABI
+combination, the script fails instead of compiling from source silently.
 
 COAST does not commit local absolute paths. Set paths through env vars:
 
@@ -42,6 +49,7 @@ Then check the machine:
 
 ```bash
 uv run coast doctor
+uv run coast doctor --strict-gpu
 ```
 
 CPU-safe CI check:

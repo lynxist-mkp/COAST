@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  DRY_RUN=1
+fi
+
+TORCH_BACKEND="${UV_TORCH_BACKEND:-auto}"
+
+run_cmd() {
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    printf '%s ' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
+}
+
+run_cmd uv sync --group dev
+run_cmd uv pip install "torch>=2.7" "torchvision>=0.22" "pillow>=10" "vllm>=0.10" "--torch-backend=${TORCH_BACKEND}"
+
+if [[ "${COAST_SKIP_FLASH_ATTN:-0}" == "1" ]]; then
+  echo "COAST_SKIP_FLASH_ATTN=1: skipping FlashAttention prebuilt wheel install"
+else
+  run_cmd uv run python scripts/env/install_flash_attn_prebuilt.py
+fi
+
+run_cmd uv run coast doctor --strict-gpu

@@ -11,6 +11,7 @@ from time import strftime
 
 from coast.config import ConfigError, load_resolved_config, normalize_data_root, write_resolved_config
 from coast.datasets import check_dataset_assets, collect_samples, sample_key
+from coast.env.gpu import check_gpu_runtime
 from coast.methods.stage1 import artifact_name, run_stage1
 from coast.models import validate_model_registry
 from coast.reports import analyze_runs, write_summary
@@ -25,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="Check runtime, CUDA, and path readiness.")
     doctor.add_argument("--mock", action="store_true", help="Run CPU-safe mock checks for CI.")
+    doctor.add_argument("--strict-gpu", action="store_true", help="Require the full GPU runtime stack.")
 
     run = sub.add_parser("run", help="Resolve and run an experiment.")
     run.add_argument("--experiment", default=None, help="Experiment preset, e.g. paper/mevis_v1_main.")
@@ -120,6 +122,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print("flash_attn: available")
     except Exception:
         print("flash_attn: optional/unavailable")
+    if args.strict_gpu:
+        report = check_gpu_runtime()
+        for detail in report.details:
+            print(f"strict_gpu_detail: {detail}")
+        if report.ok:
+            print("strict_gpu: ok")
+            return 0
+        print("strict_gpu: failed")
+        for issue in report.issues:
+            print(f"strict_gpu_issue: {issue}")
+        print(f"strict_gpu_recommendation: {report.recommendation}")
+        return 2
     return 0
 
 

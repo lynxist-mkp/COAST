@@ -9,17 +9,16 @@ description = "COAST: reproducible and extensible RefVOS experiment toolkit."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
+    "packaging>=24",
     "pyyaml>=6.0.2",
 ]
 
 [project.optional-dependencies]
-torch-cu128 = [
+gpu = [
     "torch>=2.7",
     "torchvision>=0.22",
     "pillow>=10",
-]
-flash-attn = [
-    "flash-attn>=2.7",
+    "vllm>=0.10",
 ]
 
 [project.scripts]

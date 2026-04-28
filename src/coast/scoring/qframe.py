@@ -68,7 +68,7 @@ def ensure_runtime_available() -> None:
     except Exception as exc:  # pragma: no cover - depends on optional install
         raise RuntimeError(
             "qframe scoring requires torch. Install COAST with a torch extra, for example "
-            "`uv sync --extra torch-cu128`."
+            "`UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh`."
         ) from exc
     try:
         from PIL import Image  # noqa: F401
