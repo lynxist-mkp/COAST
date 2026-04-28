@@ -54,6 +54,28 @@ def test_doctor_checks_model_registry_paths(tmp_path: Path, monkeypatch) -> None
     assert "model: longclip_l: ok" in result.stdout
 
 
+def test_doctor_reports_dataset_and_longclip_repo_status(tmp_path: Path) -> None:
+    model_root = tmp_path / "models"
+    longclip_root = tmp_path / "Long-CLIP"
+    (longclip_root / "model").mkdir(parents=True)
+    (longclip_root / "model" / "longclip.py").write_text("")
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(tmp_path / "data" / "video_datas"),
+        "COAST_MODEL_ROOT": str(model_root),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        "COAST_LONGCLIP_ROOT": str(longclip_root),
+    }
+
+    result = run_cli("doctor", cwd=Path.cwd(), env=env)
+
+    assert result.returncode == 0
+    assert "COAST_DATA_ROOT: ok" in result.stdout
+    assert "normalized=" in result.stdout
+    assert "longclip_repo: ok" in result.stdout
+    assert "dataset: mevis/valid_u: expressions=missing" in result.stdout
+
+
 def test_run_dry_run_writes_resolved_config(tmp_path: Path) -> None:
     env = {
         "PYTHONPATH": str(Path.cwd() / "src"),
@@ -69,6 +91,68 @@ def test_run_dry_run_writes_resolved_config(tmp_path: Path) -> None:
     assert payload["method"]["name"] == "coast_paper61_7"
     assert payload["dataset"]["name"] == "mevis"
     assert payload["method"]["clip_sampling_min_gap"] == 2
+
+
+def test_qframe_dry_run_resolves_without_importing_torch(tmp_path: Path) -> None:
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(tmp_path / "data" / "video_datas"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        "COAST_LONGCLIP_ROOT": str(tmp_path / "Long-CLIP"),
+    }
+
+    result = run_cli(
+        "run",
+        "--experiment",
+        "paper/mevis_v1_main",
+        "--scoring-mode",
+        "qframe",
+        "--dry-run",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["runtime"]["scoring_mode"] == "qframe"
+    assert payload["paths"]["data_root"] == str(tmp_path / "data")
+
+
+def test_qframe_run_fails_fast_when_runtime_is_unavailable(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    (frame_dir / "00000.jpg").write_bytes(b"fake")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps({"videos": {"vid1": {"frames": ["00000"], "expressions": {"0": {"exp": "object"}}}}})
+    )
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(data_root),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        "COAST_LONGCLIP_ROOT": str(tmp_path / "missing-longclip"),
+    }
+
+    result = run_cli(
+        "run",
+        "--experiment",
+        "paper/mevis_v1_main",
+        "--stage",
+        "stage1",
+        "--scoring-mode",
+        "qframe",
+        "--run-id",
+        "qframe",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 2
+    assert "Long-CLIP repo is missing" in result.stderr
+    assert not (tmp_path / "runs" / "paper_mevis_v1_main" / "qframe").exists()
 
 
 def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(tmp_path: Path) -> None:

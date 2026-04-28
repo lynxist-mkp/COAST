@@ -32,7 +32,11 @@ COAST does not commit local absolute paths. Set paths through env vars:
 export COAST_DATA_ROOT=/path/to/momentSegSa2Va/data
 export COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope
 export COAST_OUTPUT_ROOT=/path/to/coast/runs
+export COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP
 ```
+
+`COAST_DATA_ROOT` can also point directly at `.../data/video_datas`; COAST will
+normalize it to the parent data directory internally.
 
 Then check the machine:
 
@@ -57,14 +61,16 @@ uv run coast analyze --runs runs/paper_final/*
 ```
 
 Non-dry execution currently runs Stage1 planning: it loads samples, splits
-expressions, scores frames with a lightweight scorer, proposes windows, selects
-prompt frames, and writes reproducible Stage1 artifacts. Heavy `qframe`,
-Sa2VA, SAM2, and external backends plug into `coast.scoring` and
-`coast.segmentation` next.
+expressions, scores frames, proposes windows, selects prompt frames, and writes
+reproducible Stage1 artifacts. `fake` and `from-json` remain lightweight scorer
+modes; `qframe` loads LongCLIP lazily from `COAST_LONGCLIP_ROOT` and the
+ModelScope `longclip_l` checkpoint. Sa2VA, SAM2, and external backends still
+remain Stage2 follow-up work.
 
 ```bash
 uv run coast run --experiment paper/mevis_v1_main --stage stage1 --run-id smoke
 uv run coast run --experiment paper/mevis_v1_main --stage stage1 --scoring-mode from-json --scores-file scores.json
+uv run coast run --experiment paper/mevis_v1_main --stage stage1 --scoring-mode qframe --run-id qframe_smoke
 ```
 
 ## Output Layout

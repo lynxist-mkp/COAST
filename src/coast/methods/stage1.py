@@ -74,6 +74,12 @@ def _score_sample(
     frame_indices: list[int],
 ) -> dict[str, dict[int, float]]:
     frame_count = len(sample.frame_names)
+    if hasattr(scorer, "score_sample_entry"):
+        return scorer.score_sample_entry(
+            sample=sample,
+            clauses=clauses,
+            frame_indices=frame_indices,
+        )
     if hasattr(scorer, "score_sample"):
         return scorer.score_sample(
             sample_key=sample_key(sample),

@@ -15,6 +15,7 @@ flash-attn = [
     { name = "flash-attn" },
 ]
 torch-cu128 = [
+    { name = "pillow" },
     { name = "torch" },
     { name = "torchvision" },
 ]
@@ -27,6 +28,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "flash-attn", marker = "extra == 'flash-attn'", specifier = ">=2.7" },
+    { name = "pillow", marker = "extra == 'torch-cu128'", specifier = ">=10" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "torch", marker = "extra == 'torch-cu128'", specifier = ">=2.7" },
     { name = "torchvision", marker = "extra == 'torch-cu128'", specifier = ">=0.22" },

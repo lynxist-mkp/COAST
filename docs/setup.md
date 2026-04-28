@@ -17,7 +17,11 @@ Required local paths:
 export COAST_DATA_ROOT=/path/to/momentSegSa2Va/data
 export COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope
 export COAST_OUTPUT_ROOT=/path/to/coast/runs
+export COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP
 ```
+
+`COAST_DATA_ROOT` may point either to `momentSegSa2Va/data` or directly to
+`momentSegSa2Va/data/video_datas`; COAST normalizes the latter form.
 
 Use `configs/local.example.yaml` as the template for machine-local settings.
 Do not commit `configs/local.yaml`.

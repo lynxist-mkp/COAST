@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from coast.config import ConfigError, load_resolved_config
+from coast.config import ConfigError, load_resolved_config, normalize_data_root
 
 
 def test_paper_mevis_v1_experiment_resolves_to_61_7_mainline(tmp_path: Path) -> None:
@@ -67,3 +67,24 @@ def test_local_absolute_paths_are_not_required_for_dry_run(tmp_path: Path) -> No
 
     assert str(tmp_path / "data") in cfg.paths.data_root
     assert cfg.paths.output_root == str(tmp_path / "runs")
+
+
+def test_data_root_accepts_video_datas_directory(tmp_path: Path) -> None:
+    data_root = tmp_path / "momentSegSa2Va" / "data"
+    video_datas = data_root / "video_datas"
+
+    assert normalize_data_root(str(video_datas)) == str(data_root)
+
+    cfg = load_resolved_config(
+        method="coast_paper61_7",
+        dataset="mevis",
+        split="valid_u",
+        project_root=Path.cwd(),
+        env={
+            "COAST_DATA_ROOT": str(video_datas),
+            "COAST_MODEL_ROOT": str(tmp_path / "models"),
+            "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        },
+    )
+
+    assert cfg.paths.data_root == str(data_root)

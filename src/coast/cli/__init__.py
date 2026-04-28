@@ -5,15 +5,17 @@ import json
 import os
 import platform
 import sys
+from dataclasses import replace
 from pathlib import Path
 from time import strftime
 
-from coast.config import ConfigError, load_resolved_config, write_resolved_config
-from coast.datasets import collect_samples, sample_key
+from coast.config import ConfigError, load_resolved_config, normalize_data_root, write_resolved_config
+from coast.datasets import check_dataset_assets, collect_samples, sample_key
 from coast.methods.stage1 import artifact_name, run_stage1
 from coast.models import validate_model_registry
 from coast.reports import analyze_runs, write_summary
 from coast.scoring import FakeScorer, JsonScoreProvider
+from coast.scoring.qframe import QFrameScorer, resolve_longclip_checkpoint, resolve_longclip_root, validate_longclip_repo
 from coast.tracking import RunState
 
 
@@ -66,13 +68,42 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for name in ("COAST_DATA_ROOT", "COAST_MODEL_ROOT", "COAST_OUTPUT_ROOT"):
         value = os.environ.get(name)
         status = "ok" if value else "missing"
-        print(f"{name}: {status}" + (f" ({value})" if value else ""))
+        suffix = f" ({value})" if value else ""
+        if name == "COAST_DATA_ROOT" and value:
+            normalized = normalize_data_root(value)
+            if normalized != value:
+                suffix += f" normalized={normalized}"
+        print(f"{name}: {status}" + suffix)
     if cfg is not None:
         for key, check in validate_model_registry(cfg.models).items():
             status = "ok" if check.ok else "missing"
             optional = " optional" if check.optional else ""
             suffix = "" if check.ok else f" missing={','.join(check.missing)}"
             print(f"model: {key}: {status}{optional} ({check.path}){suffix}")
+        longclip_root = resolve_longclip_root(None)
+        try:
+            validate_longclip_repo(longclip_root)
+            print(f"longclip_repo: ok ({longclip_root})")
+        except RuntimeError as exc:
+            print(f"longclip_repo: missing ({longclip_root}) {exc}")
+        for dataset_name, split in (
+            ("mevis", "valid_u"),
+            ("davis17", "valid"),
+            ("youtubevos", "valid"),
+            ("revos", "valid"),
+            ("long_rvos", "valid"),
+        ):
+            try:
+                report = check_dataset_assets(dataset_name, Path(cfg.paths.data_root), split)
+            except Exception as exc:
+                print(f"dataset: {dataset_name}/{split}: error ({exc})")
+                continue
+            print(
+                f"dataset: {report.dataset}/{report.split}: "
+                f"expressions={'ok' if report.expressions_ok else 'missing'} "
+                f"frames={'ok' if report.frames_ok else 'missing'} "
+                f"annotations={'ok' if report.annotations_ok else 'missing'}"
+            )
     try:
         import torch  # type: ignore
 
@@ -101,9 +132,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         backend=args.backend,
         project_root=Path.cwd(),
     )
+    runtime_overrides = {}
+    if args.stage:
+        runtime_overrides["stage"] = args.stage
+    if args.scoring_mode:
+        runtime_overrides["scoring_mode"] = args.scoring_mode
+    if args.scores_file:
+        runtime_overrides["scores_file"] = args.scores_file
+    if runtime_overrides:
+        cfg = replace(cfg, runtime=replace(cfg.runtime, **runtime_overrides))
     if args.dry_run:
         print(json.dumps(cfg.to_dict(), indent=2, ensure_ascii=False))
         return 0
+    stage = cfg.runtime.stage
+    scoring_mode = cfg.runtime.scoring_mode
+    scores_file = cfg.runtime.scores_file
+    scorer = _build_scorer(scoring_mode, scores_file, cfg) if stage == "stage1" else None
     run_id = args.run_id or strftime("%Y%m%d_%H%M%S")
     exp_name = cfg.experiment.replace("/", "_")
     run_dir = Path(cfg.paths.output_root) / exp_name / run_id
@@ -130,11 +174,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if existing.selected == selected:
             state = existing
     state.save()
-    stage = args.stage or cfg.runtime.stage
-    scoring_mode = args.scoring_mode or cfg.runtime.scoring_mode
-    scores_file = args.scores_file or cfg.runtime.scores_file
     if stage == "stage1":
-        scorer = _build_scorer(scoring_mode, scores_file)
         completed = 0
         failed = 0
         selected_lengths: list[int] = []
@@ -171,7 +211,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _build_scorer(scoring_mode: str, scores_file: str | None) -> object:
+def _build_scorer(scoring_mode: str, scores_file: str | None, cfg=None) -> object:
     if scoring_mode == "fake":
         return FakeScorer()
     if scoring_mode == "from-json":
@@ -179,7 +219,20 @@ def _build_scorer(scoring_mode: str, scores_file: str | None) -> object:
             raise ConfigError("--scores-file is required when --scoring-mode=from-json")
         return JsonScoreProvider(Path(scores_file))
     if scoring_mode == "qframe":
-        raise ConfigError("qframe scoring is configured but real LongCLIP loading is deferred to the next migration stage")
+        if cfg is None:
+            raise ConfigError("qframe scoring requires a resolved config")
+        longclip_spec = cfg.models.get("longclip_l")
+        checkpoint = resolve_longclip_checkpoint(longclip_spec.path if longclip_spec else None)
+        scorer = QFrameScorer(
+            method=cfg.method,
+            longclip_root=resolve_longclip_root(None),
+            checkpoint=checkpoint,
+        )
+        try:
+            scorer.validate()
+        except RuntimeError as exc:
+            raise ConfigError(str(exc)) from exc
+        return scorer
     raise ConfigError(f"Unsupported scoring mode: {scoring_mode}")
 
 

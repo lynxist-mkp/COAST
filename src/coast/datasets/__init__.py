@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from coast.config import ConfigError, load_yaml, project_config_dir, resolve_split
+from coast.config import ConfigError, load_yaml, normalize_data_root, project_config_dir, resolve_split
 
 TEXT_KEYS = ("expression", "exp", "sentence", "text", "description", "content", "query", "caption")
 
@@ -19,6 +19,18 @@ class SampleEntry:
     frame_dir: Path
     frame_names: list[str]
     anno_ids: list[int | str] | None
+
+
+@dataclass(frozen=True)
+class DatasetAssetReport:
+    dataset: str
+    split: str
+    expressions_ok: bool
+    frames_ok: bool
+    annotations_ok: bool
+    expression_candidates: list[str]
+    frame_candidates: list[str]
+    annotation_candidates: list[str]
 
 
 def sample_key(sample: SampleEntry) -> str:
@@ -66,6 +78,56 @@ def _load_videos(dataset_root: Path, dataset_payload: dict[str, Any], split: str
     raise FileNotFoundError(f"Could not find expressions for {dataset_payload['name']}; tried: {tried}")
 
 
+def _candidate_paths(dataset_root: Path, templates: list[str], split: str, video: str = "__COAST_VIDEO__") -> list[Path]:
+    return [dataset_root / template.format(split=split, video=video) for template in templates]
+
+
+def _frame_roots(dataset_root: Path, templates: list[str], split: str) -> list[Path]:
+    roots: list[Path] = []
+    sentinel = "__COAST_VIDEO__"
+    for candidate in _candidate_paths(dataset_root, templates, split, sentinel):
+        parts = list(candidate.parts)
+        if sentinel in parts:
+            roots.append(Path(*parts[: parts.index(sentinel)]))
+        else:
+            roots.append(candidate)
+    return roots
+
+
+def _expression_candidate_ok(path: Path) -> bool:
+    if path.is_file():
+        return True
+    if path.is_dir():
+        return any(path.glob("*.json"))
+    return False
+
+
+def check_dataset_assets(
+    dataset_name: str,
+    dataset_root: Path,
+    split: str,
+    *,
+    project_root: Path | None = None,
+) -> DatasetAssetReport:
+    root = (project_root or Path.cwd()).resolve()
+    payload = load_yaml(project_config_dir(root) / "dataset" / f"{dataset_name}.yaml")
+    split = resolve_split(payload, split)
+    normalized_root = Path(normalize_data_root(str(dataset_root)))
+    expression_candidates = _candidate_paths(normalized_root, payload["expression_templates"], split)
+    frame_candidates = _frame_roots(normalized_root, payload["frame_templates"], split)
+    annotation_candidates = _candidate_paths(normalized_root, payload.get("annotation_templates") or [], split, "")
+    return DatasetAssetReport(
+        dataset=dataset_name,
+        split=split,
+        expressions_ok=any(_expression_candidate_ok(path) for path in expression_candidates),
+        frames_ok=any(path.exists() for path in frame_candidates),
+        annotations_ok=(not annotation_candidates) or any(path.exists() for path in annotation_candidates),
+        expression_candidates=[str(path) for path in expression_candidates],
+        frame_candidates=[str(path) for path in frame_candidates],
+        annotation_candidates=[str(path) for path in annotation_candidates],
+    )
+
+
 def _resolve_frame_dir(dataset_root: Path, payload: dict[str, Any], split: str, video: str) -> Path | None:
     for template in payload["frame_templates"]:
         candidate = dataset_root / template.format(split=split, video=video)
@@ -82,6 +144,7 @@ def collect_samples(
     project_root: Path | None = None,
 ) -> list[SampleEntry]:
     root = (project_root or Path.cwd()).resolve()
+    dataset_root = Path(normalize_data_root(str(dataset_root)))
     payload = load_yaml(project_config_dir(root) / "dataset" / f"{dataset_name}.yaml")
     split = resolve_split(payload, split)
     videos = _load_videos(dataset_root, payload, split)
@@ -118,4 +181,11 @@ def collect_samples(
     return samples
 
 
-__all__ = ["SampleEntry", "canonical_split", "collect_samples", "sample_key"]
+__all__ = [
+    "DatasetAssetReport",
+    "SampleEntry",
+    "canonical_split",
+    "check_dataset_assets",
+    "collect_samples",
+    "sample_key",
+]

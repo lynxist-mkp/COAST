@@ -16,6 +16,7 @@ dependencies = [
 torch-cu128 = [
     "torch>=2.7",
     "torchvision>=0.22",
+    "pillow>=10",
 ]
 flash-attn = [
     "flash-attn>=2.7",

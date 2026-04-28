@@ -143,6 +143,13 @@ def expand_path_templates(value: Any, paths: PathsConfig) -> Any:
     return value
 
 
+def normalize_data_root(value: str) -> str:
+    path = Path(value).expanduser()
+    if path.name == "video_datas":
+        return str(path.parent)
+    return str(path)
+
+
 def env_paths(env: Mapping[str, str] | None) -> PathsConfig:
     source = env or os.environ
     data_root = source.get("COAST_DATA_ROOT")
@@ -159,7 +166,11 @@ def env_paths(env: Mapping[str, str] | None) -> PathsConfig:
     ]
     if missing:
         raise ConfigError("Missing required environment paths: " + ", ".join(missing))
-    return PathsConfig(data_root=str(data_root), model_root=str(model_root), output_root=str(output_root))
+    return PathsConfig(
+        data_root=normalize_data_root(str(data_root)),
+        model_root=str(model_root),
+        output_root=str(output_root),
+    )
 
 
 def resolve_split(dataset_payload: dict[str, Any], split: str) -> str:
@@ -280,5 +291,6 @@ __all__ = [
     "RuntimeConfig",
     "Sam2Config",
     "load_resolved_config",
+    "normalize_data_root",
     "write_resolved_config",
 ]
