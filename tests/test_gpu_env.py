@@ -71,6 +71,7 @@ def test_sync_gpu_dry_run_prints_uv_torch_backend_auto() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+    assert "UV_CACHE_DIR=" in result.stdout
     assert "uv sync --group dev" in result.stdout
     assert "--torch-backend=auto" in result.stdout
     assert "torch>=2.7,<2.9" in result.stdout

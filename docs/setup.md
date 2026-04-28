@@ -22,6 +22,9 @@ installed separately from a matching official GitHub release wheel, and COAST
 does not silently compile it from source. To override uv backend selection, set
 `UV_TORCH_BACKEND=cu128`, `cu129`, or `cu130`.
 
+The script defaults `UV_CACHE_DIR` to `.uv-cache/` under the repo. Override it
+only if you want the large GPU wheel cache somewhere else.
+
 Set `COAST_SKIP_FLASH_ATTN=1` only for debugging. `coast doctor --strict-gpu`
 will report that as an incomplete performance environment.
 

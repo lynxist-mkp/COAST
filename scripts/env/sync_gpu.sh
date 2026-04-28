@@ -7,6 +7,8 @@ if [[ "${1:-}" == "--dry-run" ]]; then
 fi
 
 TORCH_BACKEND="${UV_TORCH_BACKEND:-auto}"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-${PWD}/.uv-cache}"
+echo "UV_CACHE_DIR=${UV_CACHE_DIR}"
 
 run_cmd() {
   if [[ "${DRY_RUN}" == "1" ]]; then

@@ -36,6 +36,9 @@ inside Dao-AILab's official FlashAttention v2.8.3 wheel matrix. `ftfy` and
 wheel exists for the active torch/CUDA/Python/ABI combination, the script fails
 instead of compiling from source silently.
 
+The script defaults `UV_CACHE_DIR` to `.uv-cache/` under the repo so large GPU
+wheels do not fill the home filesystem.
+
 COAST does not commit local absolute paths. Set paths through env vars:
 
 ```bash
