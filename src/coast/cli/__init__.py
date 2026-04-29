@@ -11,12 +11,24 @@ from time import strftime
 
 import numpy as np
 
+from coast.cache import (
+    CacheManager,
+    CacheStats,
+    copy_or_link,
+    file_identity,
+    mask_fingerprint,
+    metrics_fingerprint,
+    qframe_fingerprint,
+    stage1_fingerprint,
+)
 from coast.config import ConfigError, load_resolved_config, normalize_data_root, write_resolved_config
 from coast.datasets import check_dataset_assets, collect_samples, filter_samples, sample_key
 from coast.env.gpu import check_gpu_runtime
 from coast.evaluation import build_ground_truth, compute_sample_metrics, load_gt_resources, resize_volume_nearest
 from coast.evaluation import summarize_metrics as summarize_metric_values
-from coast.methods.stage1 import StageOneResult, artifact_name, run_stage1
+from coast.methods.chunking import chunk_expression
+from coast.methods.mosaic import select_sampled_positions
+from coast.methods.stage1 import StageOneResult, artifact_name, build_stage1_from_scores, run_stage1
 from coast.models import validate_model_registry
 from coast.reports import analyze_runs, write_summary
 from coast.scoring import FakeScorer, JsonScoreProvider
@@ -44,7 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--scoring-mode", choices=["fake", "from-json", "qframe"], default=None)
     run.add_argument("--scores-file", default=None, help="JSON scores file for --scoring-mode from-json.")
     run.add_argument("--max-samples", type=int, default=None, help="Deterministically limit selected samples.")
-    run.add_argument("--ignore-missing-keys", action="store_true", help="Allow paper presets to run without their keys file.")
+    run.add_argument("--ignore-missing-keys", action="store_true", help="Bypass the configured keys file for fixture/ad-hoc runs.")
+    run.add_argument("--no-cache", action="store_true", help="Disable the global stage2 cache.")
+    run.add_argument("--refresh-cache", action="store_true", help="Recompute and overwrite cache entries touched by this run.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
 
     sweep = sub.add_parser("sweep", help="Resolve a sweep config.")
@@ -59,6 +73,14 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--dataset", required=True)
     export.add_argument("--split", required=True)
     export.add_argument("--out", required=True)
+    export.add_argument("--require-gt", action="store_true", help="Export only samples with non-empty anno_id.")
+    export.add_argument("--verify-mask-dict", action="store_true", help="Also require every anno_id to exist in mask_dict.")
+    export.add_argument("--sort", action="store_true", help="Sort exported keys lexicographically.")
+
+    validate = sub.add_parser("validate-keys", help="Validate a selected-key file against a dataset split.")
+    validate.add_argument("--dataset", required=True)
+    validate.add_argument("--split", required=True)
+    validate.add_argument("--keys", required=True)
 
     return parser
 
@@ -188,7 +210,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     stage = cfg.runtime.stage
     scoring_mode = cfg.runtime.scoring_mode
     scores_file = cfg.runtime.scores_file
-    scorer = _build_scorer(scoring_mode, scores_file, cfg) if stage in {"stage1", "stage2"} else None
+    scorer = _build_scorer(scoring_mode, scores_file, cfg) if stage == "stage1" or (stage == "stage2" and args.no_cache) else None
     run_id = args.run_id or strftime("%Y%m%d_%H%M%S")
     exp_name = cfg.experiment.replace("/", "_")
     run_dir = Path(cfg.paths.output_root) / exp_name / run_id
@@ -243,24 +265,44 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(json.dumps({"run_dir": str(run_dir), **summary}, indent=2, ensure_ascii=False))
         return 0
     if stage == "stage2":
-        segmenter = build_segmenter(cfg)
         gt_resources = (
             load_gt_resources([cfg.dataset.name], Path(cfg.paths.data_root), cfg.dataset.split)
             if cfg.runtime.eval_metrics
             else {}
         )
-        stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt = _run_stage2_samples(
-            samples=samples,
-            run_dir=run_dir,
-            stage1_artifact_dir=run_dir / "artifacts" / "stage1",
-            stage2_artifact_dir=run_dir / "artifacts" / "stage2",
-            metrics_path=run_dir / "metrics.jsonl",
-            state=state,
-            cfg=cfg,
-            scorer=scorer,
-            segmenter=segmenter,
-            gt_resources=gt_resources,
-        )
+        if args.no_cache:
+            cache_stats = CacheStats(enabled=False)
+            stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt = _run_stage2_samples(
+                samples=samples,
+                run_dir=run_dir,
+                stage1_artifact_dir=run_dir / "artifacts" / "stage1",
+                stage2_artifact_dir=run_dir / "artifacts" / "stage2",
+                metrics_path=run_dir / "metrics.jsonl",
+                state=state,
+                cfg=cfg,
+                scorer=scorer,
+                segmenter=build_segmenter(cfg),
+                gt_resources=gt_resources,
+            )
+        else:
+            cache = CacheManager.from_paths(cfg.paths, refresh=args.refresh_cache)
+            cache_stats = CacheStats(enabled=True)
+            stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt = _run_stage2_samples_cached(
+                samples=samples,
+                run_dir=run_dir,
+                stage1_artifact_dir=run_dir / "artifacts" / "stage1",
+                stage2_artifact_dir=run_dir / "artifacts" / "stage2",
+                metrics_path=run_dir / "metrics.jsonl",
+                state=state,
+                cfg=cfg,
+                scorer_factory=lambda: _build_scorer(scoring_mode, scores_file, cfg),
+                segmenter_factory=lambda: build_segmenter(cfg),
+                gt_resources=gt_resources,
+                cache=cache,
+                cache_stats=cache_stats,
+                scoring_mode=scoring_mode,
+                scores_file=scores_file,
+            )
         state.save()
         metrics_summary = summarize_metric_values(state.metrics)
         summary = {
@@ -277,6 +319,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "method": cfg.method.name,
             "scoring_mode": scoring_mode,
         }
+        summary.update(cache_stats.to_summary())
         for metric_name in ("J", "F", "J&F"):
             if metric_name in metrics_summary:
                 summary[metric_name] = metrics_summary[metric_name]
@@ -290,12 +333,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 def _resolve_keys_file(keys_file: str | None, project_root: Path, *, ignore_missing: bool = False) -> str | None:
     if not keys_file:
         return None
+    if ignore_missing:
+        return None
     path = Path(keys_file).expanduser()
     resolved = path if path.is_absolute() else project_root / path
     if resolved.is_file():
         return str(resolved)
-    if ignore_missing:
-        return None
     raise ConfigError(f"Selected keys file is missing: {resolved}")
 
 
@@ -456,13 +499,498 @@ def _run_stage2_samples(
                     state.record_skip(key, "missing_gt")
                     missing_gt += 1
                 else:
-                    if key not in state.metrics:
+                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
                         _append_metric(metrics_path, key, sample, metric, full_mask_path or clip_mask_path, run_dir)
                     state.record_metric(key, metric)
         except Exception as exc:
             state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
             stage2_failed += 1
     return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+
+
+def _run_stage2_samples_cached(
+    *,
+    samples,
+    run_dir: Path,
+    stage1_artifact_dir: Path,
+    stage2_artifact_dir: Path,
+    metrics_path: Path,
+    state: RunState,
+    cfg,
+    scorer_factory,
+    segmenter_factory,
+    gt_resources: dict[str, dict],
+    cache: CacheManager,
+    cache_stats: CacheStats,
+    scoring_mode: str,
+    scores_file: str | None,
+) -> tuple[int, int, int, int, int]:
+    stage1_completed = 0
+    stage1_failed = 0
+    stage2_completed = 0
+    stage2_failed = 0
+    missing_gt = 0
+    scorer = None
+    segmenter = None
+    contexts: list[dict[str, object]] = []
+
+    def get_scorer():
+        nonlocal scorer
+        if scorer is None:
+            scorer = scorer_factory()
+        return scorer
+
+    def get_segmenter():
+        nonlocal segmenter
+        if segmenter is None:
+            segmenter = segmenter_factory()
+        return segmenter
+
+    # Batch pass 1: score all samples first. This keeps LongCLIP work separate
+    # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
+    for sample in samples:
+        key = sample_key(sample)
+        try:
+            clauses = chunk_expression(sample.sentence, force_single_clause=cfg.method.force_single_clause)
+            frame_indices = select_sampled_positions(len(sample.frame_names), cfg.method.tsg_stride, cfg.method.tsg_max_samples)
+            qframe_fp = qframe_fingerprint(
+                sample=sample,
+                clauses=clauses,
+                frame_indices=frame_indices,
+                method=cfg.method,
+                scoring_mode=scoring_mode,
+                scorer_identity=_scorer_identity(scoring_mode, scores_file, cfg),
+            )
+            score_payload = cache.read_json("qframe_scores", qframe_fp, stats=cache_stats, kind="qframe")
+            if score_payload and score_payload.get("scores") is not None:
+                score_maps = _scores_from_json(score_payload["scores"])
+            else:
+                score_maps = _score_sample_for_cache(
+                    get_scorer(),
+                    sample=sample,
+                    clauses=clauses,
+                    frame_indices=frame_indices,
+                )
+                cache.write_json(
+                    "qframe_scores",
+                    qframe_fp,
+                    {
+                        "fingerprint": qframe_fp,
+                        "sample_key": key,
+                        "clauses": clauses,
+                        "frame_indices": frame_indices,
+                        "scores": _scores_to_json(score_maps),
+                    },
+                )
+            contexts.append(
+                {
+                    "sample": sample,
+                    "key": key,
+                    "clauses": clauses,
+                    "frame_indices": frame_indices,
+                    "score_maps": score_maps,
+                    "qframe_fp": qframe_fp,
+                }
+            )
+        except Exception as exc:
+            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+            stage1_failed += 1
+            stage2_failed += 1
+    _release_qframe_runtime()
+
+    # Batch pass 2: build all Stage1 plans from score caches.
+    planned_contexts: list[dict[str, object]] = []
+    for context in contexts:
+        sample = context["sample"]
+        key = str(context["key"])
+        try:
+            stage1_fp = stage1_fingerprint(str(context["qframe_fp"]), cfg.method)
+            stage1_payload = cache.read_json("stage1_plans", stage1_fp, stats=cache_stats, kind="stage1")
+            if stage1_payload and stage1_payload.get("result"):
+                stage1_result = StageOneResult.from_dict(stage1_payload["result"])
+            else:
+                stage1_result = build_stage1_from_scores(
+                    sample=sample,
+                    method=cfg.method,
+                    clauses=list(context["clauses"]),
+                    frame_indices=list(context["frame_indices"]),
+                    score_maps=context["score_maps"],
+                )
+                cache.write_json(
+                    "stage1_plans",
+                    stage1_fp,
+                    {
+                        "fingerprint": stage1_fp,
+                        "sample_key": key,
+                        "qframe_fingerprint": str(context["qframe_fp"]),
+                        "result": stage1_result.to_dict(),
+                    },
+                )
+            stage1_result.write_json(stage1_artifact_dir / artifact_name(key))
+            context["stage1_result"] = stage1_result
+            context["stage1_fp"] = stage1_fp
+            planned_contexts.append(context)
+            stage1_completed += 1
+        except Exception as exc:
+            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+            stage1_failed += 1
+            stage2_failed += 1
+
+    # Batch pass 3: run or restore all Sa2VA clip masks.
+    clipped_contexts: list[dict[str, object]] = []
+    for context in planned_contexts:
+        sample = context["sample"]
+        key = str(context["key"])
+        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            stage1_result = context["stage1_result"]
+            stage1_fp = str(context["stage1_fp"])
+            clip_fp = mask_fingerprint("clip_mask", stage1_fp, file_identity(cfg.backend.model_path))
+            clip_cache_dir = cache.dir_path("clip_masks", clip_fp)
+            clip_cache_mask = clip_cache_dir / "clip_masks.npy"
+            clip_cache_result = clip_cache_dir / "result.json"
+            clip_mask_path = sample_dir / "clip_masks.npy"
+            prediction_text = ""
+            clip_indices = list(stage1_result.selected_clip_indices)
+            if _cache_file_available(cache, clip_cache_mask, clip_cache_result, cache_stats, "clip_mask"):
+                copy_or_link(clip_cache_mask, clip_mask_path)
+                clip_payload = json.loads(clip_cache_result.read_text())
+                prediction_text = str(clip_payload.get("prediction_text") or "")
+                clip_indices = [int(item) for item in clip_payload.get("clip_indices", clip_indices)]
+            else:
+                frames = _load_sample_frames(sample)
+                clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
+                if not clip_indices:
+                    raise RuntimeError("Stage1 selected no valid clip frames")
+                clip_frames = [frames[idx] for idx in clip_indices]
+                prediction = get_segmenter().predict_clip_masks(clip_frames, sample.sentence)
+                raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
+                clip_masks = normalize_masks_array(raw_masks)
+                if clip_masks is None:
+                    raise RuntimeError("Stage2 backend returned invalid clip masks")
+                np.save(clip_mask_path, clip_masks)
+                prediction_text = (
+                    str(prediction.get("prediction_text") or prediction.get("prediction") or "")
+                    if isinstance(prediction, dict)
+                    else ""
+                )
+                _write_mask_cache(
+                    cache_dir=clip_cache_dir,
+                    mask_name="clip_masks.npy",
+                    mask_array=clip_masks,
+                    metadata={
+                        "fingerprint": clip_fp,
+                        "sample_key": key,
+                        "stage1_fingerprint": stage1_fp,
+                        "clip_indices": clip_indices,
+                        "prediction_text": prediction_text,
+                    },
+                )
+            context["clip_fp"] = clip_fp
+            context["clip_indices"] = clip_indices
+            context["clip_mask_path"] = clip_mask_path
+            context["prediction_text"] = prediction_text
+            clipped_contexts.append(context)
+        except Exception as exc:
+            state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+            stage2_failed += 1
+    _release_sa2va_runtime()
+
+    # Batch pass 4: run or restore all SAM2 full-video masks.
+    full_contexts: list[dict[str, object]] = []
+    for context in clipped_contexts:
+        sample = context["sample"]
+        key = str(context["key"])
+        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+        try:
+            clip_fp = str(context["clip_fp"])
+            clip_indices = [int(item) for item in context["clip_indices"]]
+            clip_mask_path = Path(context["clip_mask_path"])
+            clip_masks = np.load(clip_mask_path)
+            full_mask_path: Path | None = None
+            warnings: list[str] = []
+            full_fp = clip_fp
+            if cfg.backend.sam2.enabled:
+                full_fp = mask_fingerprint(
+                    "full_mask",
+                    clip_fp,
+                    {
+                        "config": file_identity(cfg.backend.sam2.config),
+                        "checkpoint": file_identity(cfg.backend.sam2.checkpoint),
+                        "device": cfg.backend.sam2.device,
+                    },
+                )
+                full_cache_dir = cache.dir_path("full_masks", full_fp)
+                full_cache_mask = full_cache_dir / "full_masks.npy"
+                full_cache_result = full_cache_dir / "result.json"
+                full_mask_path = sample_dir / "full_masks.npy"
+                if _cache_file_available(cache, full_cache_mask, full_cache_result, cache_stats, "full_mask"):
+                    copy_or_link(full_cache_mask, full_mask_path)
+                else:
+                    frames = _load_sample_frames(sample)
+                    full_masks = propagate_with_sam2(
+                        frames=frames,
+                        clip_indices=clip_indices,
+                        clip_masks=clip_masks,
+                        sam2_config=cfg.backend.sam2.config,
+                        sam2_checkpoint=cfg.backend.sam2.checkpoint,
+                        device=cfg.backend.sam2.device,
+                    )
+                    if full_masks is None:
+                        raise RuntimeError("SAM2 propagation returned no full-video masks")
+                    full_masks = normalize_masks_array(full_masks)
+                    if full_masks is None:
+                        raise RuntimeError("SAM2 propagation returned invalid full-video masks")
+                    np.save(full_mask_path, full_masks)
+                    _write_mask_cache(
+                        cache_dir=full_cache_dir,
+                        mask_name="full_masks.npy",
+                        mask_array=full_masks,
+                        metadata={
+                            "fingerprint": full_fp,
+                            "sample_key": key,
+                            "clip_fingerprint": clip_fp,
+                            "clip_indices": clip_indices,
+                        },
+                    )
+            else:
+                warnings.append("sam2_disabled")
+
+            result = StageTwoResult(
+                sample_key=key,
+                backend=cfg.backend.name,
+                stage1_artifact=str((stage1_artifact_dir / artifact_name(key)).relative_to(run_dir)),
+                clip_indices=clip_indices,
+                clip_mask_path=str(clip_mask_path.relative_to(run_dir)),
+                full_mask_path=(str(full_mask_path.relative_to(run_dir)) if full_mask_path else None),
+                prediction_text=prediction_text,
+                warnings=warnings,
+            )
+            result.write_json(sample_dir / "result.json")
+            state.record_completed(key)
+            stage2_completed += 1
+            context["full_fp"] = full_fp
+            context["full_mask_path"] = full_mask_path
+            context["warnings"] = warnings
+            full_contexts.append(context)
+        except Exception as exc:
+            state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+            stage2_failed += 1
+
+    # Batch pass 5: compute or restore all metrics after masks are complete.
+    if cfg.runtime.eval_metrics:
+        for context in full_contexts:
+            sample = context["sample"]
+            key = str(context["key"])
+            clip_mask_path = Path(context["clip_mask_path"])
+            full_mask_path = context["full_mask_path"]
+            prediction_path = full_mask_path or clip_mask_path
+            metric_fp = metrics_fingerprint(str(context["full_fp"]), _gt_identity(sample, cfg))
+            metric_payload = cache.read_json("metrics", metric_fp, stats=cache_stats, kind="metrics")
+            if metric_payload and metric_payload.get("metric"):
+                metric = {name: float(value) for name, value in metric_payload["metric"].items()}
+            else:
+                metric = _compute_stage2_metric(
+                    sample=sample,
+                    prediction_path=prediction_path,
+                    gt_resources=gt_resources,
+                )
+                if metric is not None:
+                    cache.write_json(
+                        "metrics",
+                        metric_fp,
+                        {
+                            "fingerprint": metric_fp,
+                            "sample_key": key,
+                            "full_mask_fingerprint": str(context["full_fp"]),
+                            "metric": metric,
+                        },
+                    )
+            if metric is None:
+                state.record_skip(key, "missing_gt")
+                missing_gt += 1
+            else:
+                if key not in state.metrics or not _metric_line_exists(metrics_path, key):
+                    _append_metric(metrics_path, key, sample, metric, prediction_path, run_dir)
+                state.record_metric(key, metric)
+    return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+
+
+def _cached_stage1_result(
+    *,
+    sample,
+    stage1_artifact_dir: Path,
+    cfg,
+    scoring_mode: str,
+    scores_file: str | None,
+    scorer_factory,
+    cache: CacheManager,
+    cache_stats: CacheStats,
+) -> tuple[StageOneResult, str]:
+    key = sample_key(sample)
+    clauses = chunk_expression(sample.sentence, force_single_clause=cfg.method.force_single_clause)
+    frame_indices = select_sampled_positions(len(sample.frame_names), cfg.method.tsg_stride, cfg.method.tsg_max_samples)
+    qframe_fp = qframe_fingerprint(
+        sample=sample,
+        clauses=clauses,
+        frame_indices=frame_indices,
+        method=cfg.method,
+        scoring_mode=scoring_mode,
+        scorer_identity=_scorer_identity(scoring_mode, scores_file, cfg),
+    )
+    score_payload = cache.read_json("qframe_scores", qframe_fp, stats=cache_stats, kind="qframe")
+    if score_payload and score_payload.get("scores") is not None:
+        score_maps = _scores_from_json(score_payload["scores"])
+    else:
+        score_maps = _score_sample_for_cache(
+            scorer_factory(),
+            sample=sample,
+            clauses=clauses,
+            frame_indices=frame_indices,
+        )
+        cache.write_json(
+            "qframe_scores",
+            qframe_fp,
+            {
+                "fingerprint": qframe_fp,
+                "sample_key": key,
+                "clauses": clauses,
+                "frame_indices": frame_indices,
+                "scores": _scores_to_json(score_maps),
+            },
+        )
+
+    stage1_fp = stage1_fingerprint(qframe_fp, cfg.method)
+    stage1_payload = cache.read_json("stage1_plans", stage1_fp, stats=cache_stats, kind="stage1")
+    if stage1_payload and stage1_payload.get("result"):
+        result = StageOneResult.from_dict(stage1_payload["result"])
+    else:
+        result = build_stage1_from_scores(
+            sample=sample,
+            method=cfg.method,
+            clauses=clauses,
+            frame_indices=frame_indices,
+            score_maps=score_maps,
+        )
+        cache.write_json(
+            "stage1_plans",
+            stage1_fp,
+            {
+                "fingerprint": stage1_fp,
+                "sample_key": key,
+                "qframe_fingerprint": qframe_fp,
+                "result": result.to_dict(),
+            },
+        )
+    result.write_json(stage1_artifact_dir / artifact_name(key))
+    return result, stage1_fp
+
+
+def _cache_file_available(cache: CacheManager, mask_path: Path, metadata_path: Path, stats: CacheStats, kind: str) -> bool:
+    if not cache.enabled:
+        stats.miss()
+        return False
+    if cache.refresh:
+        stats.refresh()
+        return False
+    if mask_path.is_file() and metadata_path.is_file():
+        stats.hit(kind)
+        return True
+    stats.miss()
+    return False
+
+
+def _release_qframe_runtime() -> None:
+    try:
+        from coast.scoring.qframe import release_longclip_components
+
+        release_longclip_components()
+    except Exception:
+        pass
+
+
+def _release_sa2va_runtime() -> None:
+    try:
+        from coast.segmentation.sa2va import release_sa2va_resources
+
+        release_sa2va_resources()
+    except Exception:
+        pass
+
+
+def _write_mask_cache(*, cache_dir: Path, mask_name: str, mask_array: np.ndarray, metadata: dict[str, object]) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    np.save(cache_dir / mask_name, mask_array)
+    (cache_dir / "result.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
+
+
+def _scorer_identity(scoring_mode: str, scores_file: str | None, cfg) -> dict[str, object]:
+    if scoring_mode == "qframe":
+        longclip_spec = cfg.models.get("longclip_l")
+        checkpoint = resolve_longclip_checkpoint(longclip_spec.path if longclip_spec else None)
+        return {
+            "mode": "qframe",
+            "checkpoint": file_identity(checkpoint),
+            "longclip_root": str(resolve_longclip_root(None)),
+        }
+    if scoring_mode == "from-json":
+        return {"mode": "from-json", "scores_file": file_identity(scores_file)}
+    return {"mode": scoring_mode}
+
+
+def _score_sample_for_cache(
+    scorer: object,
+    *,
+    sample,
+    clauses: list[str],
+    frame_indices: list[int],
+) -> dict[str, dict[int, float]]:
+    frame_count = len(sample.frame_names)
+    if hasattr(scorer, "score_sample_entry"):
+        return scorer.score_sample_entry(sample=sample, clauses=clauses, frame_indices=frame_indices)
+    if hasattr(scorer, "score_sample"):
+        return scorer.score_sample(
+            sample_key=sample_key(sample),
+            clauses=clauses,
+            frame_count=frame_count,
+            frame_indices=frame_indices,
+        )
+    if hasattr(scorer, "score"):
+        return {
+            clause: {
+                idx: float(score)
+                for idx, score in zip(frame_indices, scorer.score(frame_indices, clause))
+            }
+            for clause in clauses
+        }
+    raise TypeError(f"Unsupported scorer object: {type(scorer).__name__}")
+
+
+def _scores_to_json(scores: dict[str, dict[int, float]]) -> dict[str, dict[str, float]]:
+    return {
+        str(clause): {str(idx): float(value) for idx, value in frame_scores.items()}
+        for clause, frame_scores in scores.items()
+    }
+
+
+def _scores_from_json(payload: dict[str, dict[str, float]]) -> dict[str, dict[int, float]]:
+    return {
+        str(clause): {int(idx): float(value) for idx, value in frame_scores.items()}
+        for clause, frame_scores in payload.items()
+    }
+
+
+def _gt_identity(sample, cfg) -> dict[str, object]:
+    dataset_dir = Path(cfg.paths.data_root) / "video_datas" / sample.dataset / cfg.dataset.split
+    return {
+        "dataset": sample.dataset,
+        "split": cfg.dataset.split,
+        "sample_key": sample_key(sample),
+        "anno_ids": sample.anno_ids,
+        "mask_dict_json": file_identity(dataset_dir / "mask_dict.json"),
+        "mask_dict_pkl": file_identity(dataset_dir / "mask_dict.pkl"),
+    }
 
 
 def _compute_stage2_metric(*, sample, prediction_path: Path, gt_resources: dict[str, dict]) -> dict[str, float] | None:
@@ -489,6 +1017,21 @@ def _append_metric(metrics_path: Path, key: str, sample, metric: dict[str, float
     }
     with metrics_path.open("a") as handle:
         handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def _metric_line_exists(metrics_path: Path, key: str) -> bool:
+    if not metrics_path.is_file():
+        return False
+    for line in metrics_path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if payload.get("sample_key") == key:
+            return True
+    return False
 
 
 def build_segmenter(cfg):
@@ -554,10 +1097,88 @@ def cmd_export_keys(args: argparse.Namespace) -> int:
     if not data_root:
         raise ConfigError("COAST_DATA_ROOT is required for export-keys")
     samples = collect_samples(args.dataset, Path(data_root), args.split)
+    if args.require_gt:
+        samples = [sample for sample in samples if sample.anno_ids]
+    if args.verify_mask_dict:
+        gt_resources = load_gt_resources([args.dataset], Path(normalize_data_root(data_root)), args.split)
+        samples = [sample for sample in samples if _sample_has_metric_gt(sample, gt_resources)]
+    keys = [sample_key(sample) for sample in samples]
+    if args.sort:
+        keys = sorted(keys)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("\n".join(sample_key(sample) for sample in samples) + "\n")
+    out_path.write_text("\n".join(keys) + ("\n" if keys else ""))
     print(json.dumps({"out": str(out_path), "count": len(samples)}, indent=2))
+    return 0
+
+
+def _read_keys_file(path: Path) -> list[str]:
+    if not path.is_file():
+        raise ConfigError(f"Selected keys file is missing: {path}")
+    return [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def _sample_has_metric_gt(sample, gt_resources: dict[str, dict]) -> bool:
+    if not sample.anno_ids:
+        return False
+    resource = gt_resources.get(sample.dataset) or {}
+    mask_dict = resource.get("mask_dict")
+    if not mask_dict:
+        return False
+    for anno_id in sample.anno_ids:
+        sequence = None
+        for key in (anno_id, str(anno_id)):
+            if key in mask_dict:
+                sequence = mask_dict[key]
+                break
+        if sequence is None:
+            try:
+                int_id = int(anno_id)
+            except (TypeError, ValueError):
+                return False
+            sequence = mask_dict.get(int_id)
+        if not sequence or not any(sequence):
+            return False
+    return True
+
+
+def cmd_validate_keys(args: argparse.Namespace) -> int:
+    data_root = os.environ.get("COAST_DATA_ROOT")
+    if not data_root:
+        raise ConfigError("COAST_DATA_ROOT is required for validate-keys")
+    samples = collect_samples(args.dataset, Path(data_root), args.split)
+    samples_by_key = {sample_key(sample): sample for sample in samples}
+    keys = _read_keys_file(Path(args.keys).expanduser())
+    gt_resources = load_gt_resources([args.dataset], Path(normalize_data_root(data_root)), args.split)
+    known = 0
+    metric_ready = 0
+    missing_gt = 0
+    unknown_keys: list[str] = []
+    missing_gt_keys: list[str] = []
+    for key in keys:
+        sample = samples_by_key.get(key)
+        if sample is None:
+            unknown_keys.append(key)
+            continue
+        known += 1
+        if _sample_has_metric_gt(sample, gt_resources):
+            metric_ready += 1
+        else:
+            missing_gt += 1
+            missing_gt_keys.append(key)
+    payload = {
+        "dataset": args.dataset,
+        "split": args.split,
+        "keys": str(Path(args.keys).expanduser()),
+        "total": len(keys),
+        "known": known,
+        "metric_ready": metric_ready,
+        "missing_gt": missing_gt,
+        "unknown": len(unknown_keys),
+        "unknown_examples": unknown_keys[:10],
+        "missing_gt_examples": missing_gt_keys[:10],
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -575,6 +1196,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_analyze(args)
         if args.command == "export-keys":
             return cmd_export_keys(args)
+        if args.command == "validate-keys":
+            return cmd_validate_keys(args)
     except ConfigError as exc:
         print(f"coast: {exc}", file=sys.stderr)
         return 2

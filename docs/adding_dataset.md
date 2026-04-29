@@ -1,8 +1,8 @@
-# Adding A Dataset
+# 添加数据集
 
-Add a YAML file under `configs/dataset/<name>.yaml`.
+在 `configs/dataset/<name>.yaml` 下添加一个 YAML 文件。
 
-Required fields:
+必需字段：
 
 - `name`
 - `family`
@@ -13,10 +13,10 @@ Required fields:
 - `annotation_templates`
 - `gt_policy`
 
-All loaders normalize to:
+所有加载器都会规范化为：
 
 ```text
 dataset/video/exp_id
 ```
 
-and return `coast.datasets.SampleEntry`.
+并返回 `coast.datasets.SampleEntry`。

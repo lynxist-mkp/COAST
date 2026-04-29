@@ -37,6 +37,18 @@ def test_paper_mevis_v1_experiment_resolves_to_61_7_mainline(tmp_path: Path) -> 
     assert cfg.runtime.export_visualization is False
 
 
+def test_mevis_paper_key_files_have_expected_counts() -> None:
+    root = Path.cwd() / "keys"
+    v1 = [line for line in (root / "mevis_v1.txt").read_text().splitlines() if line.strip()]
+    v2 = [line for line in (root / "mevis_v2.txt").read_text().splitlines() if line.strip()]
+
+    assert len(v1) == 793
+    assert len(set(v1)) == 793
+    assert len(v2) == 869
+    assert len(set(v2)) == 869
+    assert set(v1).issubset(set(v2))
+
+
 def test_invalid_split_alias_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="Unsupported split"):
         load_resolved_config(

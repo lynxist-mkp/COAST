@@ -12,3 +12,5 @@ logs/
 configs/local.yaml
 keys/*.txt
 !keys/.gitkeep
+!keys/mevis_v1.txt
+!keys/mevis_v2.txt

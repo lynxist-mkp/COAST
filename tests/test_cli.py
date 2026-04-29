@@ -95,14 +95,30 @@ def test_run_dry_run_writes_resolved_config(tmp_path: Path) -> None:
     assert payload["method"]["clip_sampling_min_gap"] == 2
 
 
-def test_run_fails_when_paper_keys_file_is_missing_unless_ignored(tmp_path: Path) -> None:
+def test_resolve_keys_file_fails_when_missing_unless_ignored(tmp_path: Path) -> None:
+    from coast.cli import _resolve_keys_file
+    from coast.config import ConfigError
+
+    missing = tmp_path / "keys" / "missing.txt"
+
+    try:
+        _resolve_keys_file(str(missing), tmp_path, ignore_missing=False)
+    except ConfigError as exc:
+        assert "Selected keys file is missing" in str(exc)
+    else:
+        raise AssertionError("missing keys file should fail")
+
+    assert _resolve_keys_file(str(missing), tmp_path, ignore_missing=True) is None
+
+
+def test_run_stage_init_succeeds_with_existing_paper_keys_file(tmp_path: Path) -> None:
     data_root = tmp_path / "data"
     meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
-    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir = meta_dir / "JPEGImages" / "05d60d664d0d"
     frame_dir.mkdir(parents=True)
     (frame_dir / "00000.jpg").write_bytes(b"fake")
     (meta_dir / "meta_expressions.json").write_text(
-        json.dumps({"videos": {"vid1": {"frames": ["00000"], "expressions": {"0": {"exp": "object"}}}}})
+        json.dumps({"videos": {"05d60d664d0d": {"frames": ["00000"], "expressions": {"0": {"exp": "object"}}}}})
     )
     env = {
         "PYTHONPATH": str(Path.cwd() / "src"),
@@ -111,21 +127,11 @@ def test_run_fails_when_paper_keys_file_is_missing_unless_ignored(tmp_path: Path
         "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
     }
 
-    missing = run_cli("run", "--experiment", "paper/mevis_v1_main", "--stage", "init", cwd=Path.cwd(), env=env)
-    ignored = run_cli(
-        "run",
-        "--experiment",
-        "paper/mevis_v1_main",
-        "--stage",
-        "init",
-        "--ignore-missing-keys",
-        cwd=Path.cwd(),
-        env=env,
-    )
+    result = run_cli("run", "--experiment", "paper/mevis_v1_main", "--stage", "init", cwd=Path.cwd(), env=env)
 
-    assert missing.returncode == 2
-    assert "Selected keys file is missing" in missing.stderr
-    assert ignored.returncode == 0, ignored.stderr
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["selected"] == 1
 
 
 def test_qframe_dry_run_resolves_without_importing_torch(tmp_path: Path) -> None:
@@ -364,6 +370,286 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
     assert state["metrics"]["mevis/vid1/0"]["J&F"] == 1.0
 
 
+def test_stage2_run_reuses_global_cache_for_new_run_id(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits", "anno_id": [1]}},
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)]})
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    calls = {"segmenter": 0, "sam2": 0}
+
+    class CountingSegmenter:
+        def predict_clip_masks(self, frames, text):
+            calls["segmenter"] += 1
+            return {
+                "masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8),
+                "prediction_text": f"fake:{text}",
+            }
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: CountingSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: (
+            calls.__setitem__("sam2", calls["sam2"] + 1)
+            or np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)
+        ),
+    )
+
+    first = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "cache_a",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+        ]
+    )
+    assert first == 0
+    assert calls == {"segmenter": 1, "sam2": 1}
+
+    class FailingSegmenter:
+        def predict_clip_masks(self, frames, text):
+            raise AssertionError("segmenter should not be called on cache hit")
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FailingSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("sam2 should not be called on cache hit")),
+    )
+
+    second = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "cache_b",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+        ]
+    )
+
+    assert second == 0
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "cache_b"
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["cache_enabled"] is True
+    assert summary["cache_hits"] > 0
+    assert summary["clip_mask_cached"] == 1
+    assert summary["full_mask_cached"] == 1
+    restored_full_mask = run_dir / "artifacts" / "stage2" / "mevis__vid1__0" / "full_masks.npy"
+    assert restored_full_mask.exists()
+
+    restored_full_mask.unlink()
+    (run_dir / "metrics.jsonl").unlink()
+    third = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "cache_b",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+        ]
+    )
+    assert third == 0
+    assert restored_full_mask.exists()
+    assert len((run_dir / "metrics.jsonl").read_text().splitlines()) == 1
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: CountingSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: (
+            calls.__setitem__("sam2", calls["sam2"] + 1)
+            or np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)
+        ),
+    )
+    refreshed = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "cache_refresh",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+            "--refresh-cache",
+        ]
+    )
+    assert refreshed == 0
+    assert calls == {"segmenter": 2, "sam2": 2}
+
+
+def test_stage2_no_cache_preserves_backend_execution(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits"}},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class FailingSegmenter:
+        def predict_clip_masks(self, frames, text):
+            raise RuntimeError("backend still runs without cache")
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FailingSegmenter())
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "no_cache",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+            "--no-cache",
+        ]
+    )
+
+    assert exit_code == 1
+    summary = json.loads((tmp_path / "runs" / "paper_mevis_v1_main" / "no_cache" / "summary.json").read_text())
+    assert summary["cache_enabled"] is False
+    assert summary["stage2_failed"] == 1
+
+
+def test_stage2_cache_executes_in_batch_phases(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    for video, count in {"vid1": 8, "vid2": 9}.items():
+        frame_dir = meta_dir / "JPEGImages" / video
+        frame_dir.mkdir(parents=True)
+        for idx in range(count):
+            Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits"}},
+                    },
+                    "vid2": {
+                        "frames": [f"{idx:05d}" for idx in range(9)],
+                        "expressions": {"0": {"exp": "the cat runs and then stops"}},
+                    },
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    order: list[str] = []
+
+    class OrderedScorer:
+        def score_sample(self, sample_key, clauses, frame_count, frame_indices):
+            order.append("score")
+            return {clause: {idx: float(idx + 1) for idx in frame_indices} for clause in clauses}
+
+    class OrderedSegmenter:
+        def predict_clip_masks(self, frames, text):
+            order.append("clip")
+            return {"masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)}
+
+    monkeypatch.setattr(cli, "_build_scorer", lambda scoring_mode, scores_file, cfg: OrderedScorer())
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: OrderedSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: (
+            order.append("full")
+            or np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "batch_phases",
+            "--max-samples",
+            "2",
+            "--ignore-missing-keys",
+        ]
+    )
+
+    assert exit_code == 0
+    assert order == ["score", "score", "clip", "clip", "full", "full"]
+
+
 def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypatch) -> None:
     from PIL import Image
 
@@ -419,3 +705,108 @@ def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypat
     assert summary["stage1_failed"] == 0
     assert summary["stage2_completed"] == 0
     assert summary["stage2_failed"] == 1
+
+
+def test_export_keys_can_filter_to_mask_dict_verified_gt(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    (frame_dir / "00000.jpg").write_bytes(b"fake")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": ["00000"],
+                        "expressions": {
+                            "0": {"exp": "ready", "anno_id": [7]},
+                            "1": {"exp": "missing anno"},
+                            "2": {"exp": "missing mask", "anno_id": [8]},
+                            "3": {"exp": "empty mask", "anno_id": [9]},
+                        },
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(json.dumps({"7": [{"size": [2, 2], "counts": [0, 4]}], "9": [None]}))
+    out = tmp_path / "keys.txt"
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(data_root),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli(
+        "export-keys",
+        "--dataset",
+        "mevis",
+        "--split",
+        "valid_u",
+        "--out",
+        str(out),
+        "--require-gt",
+        "--verify-mask-dict",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert out.read_text().splitlines() == ["mevis/vid1/0"]
+    assert json.loads(result.stdout)["count"] == 1
+
+
+def test_validate_keys_reports_metric_ready_missing_gt_and_unknown(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    (frame_dir / "00000.jpg").write_bytes(b"fake")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": ["00000"],
+                        "expressions": {
+                            "0": {"exp": "ready", "anno_id": [7]},
+                            "1": {"exp": "missing anno"},
+                            "2": {"exp": "missing mask", "anno_id": [8]},
+                            "3": {"exp": "empty mask", "anno_id": [9]},
+                        },
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(json.dumps({"7": [{"size": [2, 2], "counts": [0, 4]}], "9": [None]}))
+    keys = tmp_path / "keys.txt"
+    keys.write_text("mevis/vid1/0\nmevis/vid1/1\nmevis/vid1/2\nmevis/vid1/3\nmevis/unknown/0\n")
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(data_root),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli(
+        "validate-keys",
+        "--dataset",
+        "mevis",
+        "--split",
+        "valid_u",
+        "--keys",
+        str(keys),
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["total"] == 5
+    assert payload["known"] == 4
+    assert payload["metric_ready"] == 1
+    assert payload["missing_gt"] == 3
+    assert payload["unknown"] == 1

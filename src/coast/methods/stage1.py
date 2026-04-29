@@ -187,6 +187,24 @@ def run_stage1(sample: SampleEntry, *, method: MethodConfig, scorer: object) -> 
     frame_count = len(sample.frame_names)
     frame_indices = select_sampled_positions(frame_count, method.tsg_stride, method.tsg_max_samples)
     score_maps = _score_sample(scorer, sample=sample, clauses=clauses, frame_indices=frame_indices)
+    return build_stage1_from_scores(
+        sample=sample,
+        method=method,
+        clauses=clauses,
+        frame_indices=frame_indices,
+        score_maps=score_maps,
+    )
+
+
+def build_stage1_from_scores(
+    *,
+    sample: SampleEntry,
+    method: MethodConfig,
+    clauses: list[str],
+    frame_indices: list[int],
+    score_maps: dict[str, dict[int, float]],
+) -> StageOneResult:
+    frame_count = len(sample.frame_names)
     windows = _candidate_windows(score_maps=score_maps, frame_count=frame_count, method=method)
     selected = _select_clip_indices(
         score_maps=score_maps,
@@ -210,4 +228,4 @@ def artifact_name(key: str) -> str:
     return key.replace("/", "__") + ".json"
 
 
-__all__ = ["StageOneResult", "artifact_name", "run_stage1"]
+__all__ = ["StageOneResult", "artifact_name", "build_stage1_from_scores", "run_stage1"]
