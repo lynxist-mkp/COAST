@@ -576,6 +576,220 @@ def test_stage2_no_cache_preserves_backend_execution(tmp_path: Path, monkeypatch
     assert summary["stage2_failed"] == 1
 
 
+def test_stage2_retry_mode_failed_retries_only_failed_samples_and_logs(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {
+                            "0": {"exp": "keep me", "anno_id": [1]},
+                            "1": {"exp": "retry me", "anno_id": [2]},
+                        },
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)], "2": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)]})
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class FirstPassSegmenter:
+        def predict_clip_masks(self, frames, text):
+            if text == "retry me":
+                raise RuntimeError("backend failed")
+            return {"masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)}
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FirstPassSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: np.ones(
+            (len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8
+        ),
+    )
+
+    first = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "retry_failed",
+            "--max-samples",
+            "2",
+            "--ignore-missing-keys",
+        ]
+    )
+    assert first == 1
+
+    calls: list[str] = []
+
+    class RetryOnlyFailedSegmenter:
+        def predict_clip_masks(self, frames, text):
+            calls.append(text)
+            if text != "retry me":
+                raise AssertionError("completed sample should not be retried")
+            return {"masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)}
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: RetryOnlyFailedSegmenter())
+
+    second = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "retry_failed",
+            "--max-samples",
+            "2",
+            "--ignore-missing-keys",
+            "--retry-mode",
+            "failed",
+        ]
+    )
+
+    assert second == 0
+    assert calls == ["retry me"]
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "retry_failed"
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["retry_mode"] == "failed"
+    assert summary["retry_selected_count"] == 1
+    assert summary["execution_count"] == 1
+    assert summary["stage2_failed"] == 0
+    log_entries = [json.loads(line) for line in (run_dir / "logs" / "run.log").read_text().splitlines() if line.strip()]
+    assert any(entry["event"] == "run_start" and entry["retry_mode"] == "failed" for entry in log_entries)
+    assert any(entry["event"] == "stage_start" and entry["stage"] == "stage2" for entry in log_entries)
+    assert any(entry["event"] == "cache_hit" for entry in log_entries)
+    assert any(entry["event"] == "sample_failed" and entry["key"] == "mevis/vid1/1" for entry in log_entries)
+
+
+def test_stage2_retry_mode_missing_skips_missing_gt_and_retries_incomplete_samples(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {
+                            "0": {"exp": "complete me", "anno_id": [1]},
+                            "1": {"exp": "missing gt", "anno_id": [2]},
+                            "2": {"exp": "retry me", "anno_id": [3]},
+                        },
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)], "3": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)]})
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class FirstPassSegmenter:
+        def predict_clip_masks(self, frames, text):
+            if text == "retry me":
+                raise RuntimeError("backend failed")
+            return {"masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)}
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FirstPassSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: np.ones(
+            (len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8
+        ),
+    )
+
+    first = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "retry_missing",
+            "--max-samples",
+            "3",
+            "--ignore-missing-keys",
+        ]
+    )
+    assert first == 1
+
+    calls: list[str] = []
+
+    class RetryOnlyIncompleteSegmenter:
+        def predict_clip_masks(self, frames, text):
+            calls.append(text)
+            if text != "retry me":
+                raise AssertionError("complete and missing-gt samples should not be retried")
+            return {"masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8)}
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: RetryOnlyIncompleteSegmenter())
+
+    second = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "retry_missing",
+            "--max-samples",
+            "3",
+            "--ignore-missing-keys",
+            "--retry-mode",
+            "missing",
+        ]
+    )
+
+    assert second == 0
+    assert calls == ["retry me"]
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "retry_missing"
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["retry_mode"] == "missing"
+    assert summary["retry_selected_count"] == 1
+    assert summary["execution_count"] == 1
+    assert summary["missing_gt"] == 0
+    log_entries = [json.loads(line) for line in (run_dir / "logs" / "run.log").read_text().splitlines() if line.strip()]
+    assert any(entry["event"] == "run_start" and entry["retry_mode"] == "missing" for entry in log_entries)
+    assert any(entry["event"] == "sample_skipped" and entry["reason"] == "missing_gt" for entry in log_entries)
+    assert any(entry["event"] == "cache_hit" for entry in log_entries)
+
+
 def test_stage2_cache_executes_in_batch_phases(tmp_path: Path, monkeypatch) -> None:
     from PIL import Image
 

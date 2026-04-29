@@ -45,6 +45,8 @@ uv run coast doctor
 uv run coast doctor --strict-gpu
 ```
 
+`--strict-gpu` 会把 `nvidia-smi`、CUDA 版 `torch`、`torchvision`、`vllm`、`flash_attn`、`ftfy`、`pillow`、`setuptools`、`transformers`、`qwen_vl_utils`、`hydra` 和 `omegaconf` 视为一组完整的 GPU 运行时栈检查项。它失败时表示这台机器还不能按 COAST 的 GPU 路径直接运行。
+
 CPU 安全的 CI 检查：
 
 ```bash

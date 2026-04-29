@@ -16,7 +16,7 @@ UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 
 脚本默认将 `UV_CACHE_DIR` 设为仓库下的 `.uv-cache/`。只有在你想把大型 GPU wheel 缓存放到别处时才覆盖它。
 
-只在调试时设置 `COAST_SKIP_FLASH_ATTN=1`。`coast doctor --strict-gpu` 会把这视为不完整的性能环境。
+只在调试时设置 `COAST_SKIP_FLASH_ATTN=1`。`coast doctor --strict-gpu` 会把这视为不完整的性能环境，并把它当作完整 GPU 运行时栈验证的一部分。
 
 必需的本地路径：
 
@@ -38,6 +38,8 @@ Stage2 运行默认使用全局缓存。如果你想把缓存放到 `COAST_OUTPU
 ```bash
 uv run coast doctor --strict-gpu
 ```
+
+这条命令会检查 `nvidia-smi`、CUDA 版 `torch`、`torchvision`、`vllm`、`flash_attn`、`ftfy`、`pillow`、`setuptools`、`transformers`、`qwen_vl_utils`、`hydra` 和 `omegaconf` 是否都可用。
 
 当前的 ModelScope 注册表是 `configs/models/modelscope.yaml`。它期望在 `COAST_MODEL_ROOT` 下提供以下本地资源：
 

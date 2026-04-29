@@ -6,6 +6,7 @@ import os
 import platform
 import sys
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from time import strftime
 
@@ -59,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--ignore-missing-keys", action="store_true", help="Bypass the configured keys file for fixture/ad-hoc runs.")
     run.add_argument("--no-cache", action="store_true", help="Disable the global stage2 cache.")
     run.add_argument("--refresh-cache", action="store_true", help="Recompute and overwrite cache entries touched by this run.")
+    run.add_argument("--retry-mode", choices=["none", "failed", "missing"], default="none", help="Retry only failed or missing stage2 samples from the existing run.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
 
     sweep = sub.add_parser("sweep", help="Resolve a sweep config.")
@@ -83,6 +85,125 @@ def build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--keys", required=True)
 
     return parser
+
+
+def _append_run_log(path: Path, event: str, **fields: object) -> None:
+    payload: dict[str, object] = {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "event": event,
+    }
+    payload.update(fields)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+
+
+def _stage2_sample_artifact_dir(stage2_artifact_dir: Path, key: str) -> Path:
+    return stage2_artifact_dir / sample_artifact_dir_name(key)
+
+
+def _stage2_sample_result_path(stage2_artifact_dir: Path, key: str) -> Path:
+    return _stage2_sample_artifact_dir(stage2_artifact_dir, key) / "result.json"
+
+
+def _stage2_sample_status(
+    *,
+    sample,
+    run_dir: Path,
+    stage2_artifact_dir: Path,
+    metrics_path: Path,
+    state: RunState,
+    eval_metrics: bool,
+) -> str:
+    key = sample_key(sample)
+    skip_reason = state.skips.get(key)
+    if skip_reason and skip_reason.startswith(("stage1_failed", "stage2_failed")):
+        return "failed"
+    result_path = _stage2_sample_result_path(stage2_artifact_dir, key)
+    if not result_path.is_file():
+        if skip_reason == "missing_gt":
+            return "missing_gt"
+        return "pending"
+    try:
+        result = StageTwoResult.from_dict(json.loads(result_path.read_text()))
+    except Exception:
+        return "pending"
+    clip_path = run_dir / result.clip_mask_path
+    full_path = run_dir / result.full_mask_path if result.full_mask_path else None
+    if not clip_path.is_file():
+        return "pending"
+    if full_path is not None and not full_path.is_file():
+        return "pending"
+    if skip_reason == "missing_gt":
+        return "complete"
+    if not eval_metrics:
+        return "complete"
+    metric_complete = key in state.metrics or _metric_line_exists(metrics_path, key)
+    if metric_complete:
+        return "complete"
+    return "result_only"
+
+
+def _select_stage2_execution_samples(
+    *,
+    samples,
+    run_dir: Path,
+    stage2_artifact_dir: Path,
+    metrics_path: Path,
+    state: RunState,
+    retry_mode: str,
+    eval_metrics: bool,
+) -> tuple[list[object], dict[str, int]]:
+    selected: list[object] = []
+    stats = {
+        "retry_total_count": len(samples),
+        "retry_selected_count": 0,
+        "retry_skipped_completed": 0,
+        "retry_skipped_missing_gt": 0,
+        "retry_skipped_failed": 0,
+        "retry_skipped_pending": 0,
+        "retry_skipped_result_only": 0,
+    }
+    if retry_mode == "none":
+        selected.extend(samples)
+        stats["retry_selected_count"] = len(samples)
+        return selected, stats
+    for sample in samples:
+        status = _stage2_sample_status(
+            sample=sample,
+            run_dir=run_dir,
+            stage2_artifact_dir=stage2_artifact_dir,
+            metrics_path=metrics_path,
+            state=state,
+            eval_metrics=eval_metrics,
+        )
+        if retry_mode == "failed":
+            if status == "failed":
+                selected.append(sample)
+            else:
+                if status == "missing_gt":
+                    stats["retry_skipped_missing_gt"] += 1
+                elif status == "complete":
+                    stats["retry_skipped_completed"] += 1
+                elif status == "result_only":
+                    stats["retry_skipped_result_only"] += 1
+                else:
+                    stats["retry_skipped_pending"] += 1
+            continue
+        if retry_mode == "missing":
+            if status in {"failed", "pending", "result_only"}:
+                selected.append(sample)
+            else:
+                if status == "missing_gt":
+                    stats["retry_skipped_missing_gt"] += 1
+                elif status == "complete":
+                    stats["retry_skipped_completed"] += 1
+                else:
+                    stats["retry_skipped_pending"] += 1
+            continue
+        raise ConfigError(f"Unsupported retry mode: {retry_mode}")
+    stats["retry_selected_count"] = len(selected)
+    return selected, stats
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -232,24 +353,67 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     (run_dir / "metrics.jsonl").touch()
     (run_dir / "summary.json").write_text(json.dumps({"count": 0, "status": "initialized"}, indent=2))
-    (run_dir / "logs" / "run.log").write_text("COAST run initialized\n")
-    state = RunState(run_dir / "state.json", selected=selected)
-    if cfg.runtime.resume and (run_dir / "state.json").exists():
-        existing = RunState.load(run_dir / "state.json")
-        if existing.selected == selected:
-            state = existing
+    run_log = run_dir / "logs" / "run.log"
+    state_path = run_dir / "state.json"
+    existing_state = RunState.load(state_path) if state_path.exists() else None
+    if args.retry_mode != "none" and stage != "stage2":
+        raise ConfigError("--retry-mode is only supported with --stage stage2")
+    if args.retry_mode != "none":
+        if not cfg.runtime.resume:
+            raise ConfigError("--retry-mode requires resume=true")
+        if existing_state is None:
+            raise ConfigError("--retry-mode requires an existing state.json for the run-id")
+        if existing_state.selected != selected:
+            raise ConfigError("--retry-mode requires the same selected keys as the existing run")
+        state = existing_state
+    else:
+        state = RunState(state_path, selected=selected)
+        if cfg.runtime.resume and existing_state is not None and existing_state.selected == selected:
+            state = existing_state
+    execution_samples = samples
+    selection_stats = {
+        "retry_total_count": len(selected),
+        "retry_selected_count": len(selected),
+        "retry_skipped_completed": 0,
+        "retry_skipped_missing_gt": 0,
+        "retry_skipped_failed": 0,
+        "retry_skipped_pending": 0,
+        "retry_skipped_result_only": 0,
+    }
+    if stage == "stage2":
+        execution_samples, selection_stats = _select_stage2_execution_samples(
+            samples=samples,
+            run_dir=run_dir,
+            stage2_artifact_dir=run_dir / "artifacts" / "stage2",
+            metrics_path=run_dir / "metrics.jsonl",
+            state=state,
+            retry_mode=args.retry_mode,
+            eval_metrics=cfg.runtime.eval_metrics,
+        )
+    _append_run_log(
+        run_log,
+        "run_start",
+        stage=stage,
+        retry_mode=args.retry_mode,
+        selected_count=len(selected),
+        execution_count=len(execution_samples),
+    )
+    _append_run_log(run_log, "retry_selection", **selection_stats)
     state.save()
     if stage == "stage1":
+        _append_run_log(run_log, "stage_start", stage=stage, sample_count=len(execution_samples))
         completed, failed, selected_lengths = _run_stage1_samples(
-            samples=samples,
+            samples=execution_samples,
             artifact_dir=run_dir / "artifacts" / "stage1",
             state=state,
             cfg=cfg,
             scorer=scorer,
             reuse_existing=False,
         )
+        _append_run_log(run_log, "stage_end", stage=stage, completed=completed, failed=failed)
         summary = {
             "count": len(selected),
+            "execution_count": len(execution_samples),
             "stage": "stage1",
             "stage1_completed": completed,
             "stage1_failed": failed,
@@ -272,8 +436,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         if args.no_cache:
             cache_stats = CacheStats(enabled=False)
+            _append_run_log(run_log, "stage_start", stage=stage, sample_count=len(execution_samples), cache_enabled=False)
             stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt = _run_stage2_samples(
-                samples=samples,
+                samples=execution_samples,
                 run_dir=run_dir,
                 stage1_artifact_dir=run_dir / "artifacts" / "stage1",
                 stage2_artifact_dir=run_dir / "artifacts" / "stage2",
@@ -283,12 +448,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 scorer=scorer,
                 segmenter=build_segmenter(cfg),
                 gt_resources=gt_resources,
+                run_log=run_log,
             )
         else:
             cache = CacheManager.from_paths(cfg.paths, refresh=args.refresh_cache)
             cache_stats = CacheStats(enabled=True)
+            _append_run_log(run_log, "stage_start", stage=stage, sample_count=len(execution_samples), cache_enabled=True)
             stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt = _run_stage2_samples_cached(
-                samples=samples,
+                samples=execution_samples,
                 run_dir=run_dir,
                 stage1_artifact_dir=run_dir / "artifacts" / "stage1",
                 stage2_artifact_dir=run_dir / "artifacts" / "stage2",
@@ -302,11 +469,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 cache_stats=cache_stats,
                 scoring_mode=scoring_mode,
                 scores_file=scores_file,
+                run_log=run_log,
             )
         state.save()
         metrics_summary = summarize_metric_values(state.metrics)
         summary = {
             "count": len(selected),
+            "execution_count": len(execution_samples),
             "stage": "stage2",
             "stage1_completed": stage1_completed,
             "stage1_failed": stage1_failed,
@@ -318,12 +487,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             "missing_gt": missing_gt,
             "method": cfg.method.name,
             "scoring_mode": scoring_mode,
+            "retry_mode": args.retry_mode,
+            **selection_stats,
         }
         summary.update(cache_stats.to_summary())
         for metric_name in ("J", "F", "J&F"):
             if metric_name in metrics_summary:
                 summary[metric_name] = metrics_summary[metric_name]
         (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+        _append_run_log(run_log, "stage_end", stage=stage, completed=stage2_completed, failed=stage2_failed, missing_gt=missing_gt)
         print(json.dumps({"run_dir": str(run_dir), **summary}, indent=2, ensure_ascii=False))
         return 1 if stage1_failed or stage2_failed else 0
     print(json.dumps({"run_dir": str(run_dir), "selected": len(selected), "status": "initialized"}, indent=2))
@@ -413,6 +585,7 @@ def _run_stage2_samples(
     scorer: object,
     segmenter,
     gt_resources: dict[str, dict],
+    run_log: Path,
 ) -> tuple[int, int, int, int, int]:
     stage1_completed = 0
     stage1_failed = 0
@@ -423,13 +596,51 @@ def _run_stage2_samples(
         key = sample_key(sample)
         sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
         result_path = sample_dir / "result.json"
-        if cfg.runtime.resume and result_path.is_file():
+        skip_reason = state.skips.get(key)
+        status = _stage2_sample_status(
+            sample=sample,
+            run_dir=run_dir,
+            stage2_artifact_dir=stage2_artifact_dir,
+            metrics_path=metrics_path,
+            state=state,
+            eval_metrics=cfg.runtime.eval_metrics,
+        )
+        if status == "complete" and cfg.runtime.resume:
             state.record_completed(key)
             stage1_completed += 1
             stage2_completed += 1
-            if cfg.runtime.eval_metrics and key in state.skips and state.skips[key] == "missing_gt":
+            if skip_reason == "missing_gt":
                 missing_gt += 1
+                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+            else:
+                _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
             continue
+        if status == "result_only" and cfg.runtime.resume:
+            try:
+                result = StageTwoResult.from_dict(json.loads(result_path.read_text()))
+                prediction_path = result.full_mask_path or result.clip_mask_path
+                prediction_file = run_dir / prediction_path
+                if not prediction_file.is_file():
+                    raise FileNotFoundError(prediction_file)
+                metric = _compute_stage2_metric(
+                    sample=sample,
+                    prediction_path=prediction_file,
+                    gt_resources=gt_resources,
+                )
+                stage1_completed += 1
+                stage2_completed += 1
+                if metric is None:
+                    state.record_skip(key, "missing_gt")
+                    missing_gt += 1
+                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+                else:
+                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
+                        _append_metric(metrics_path, key, sample, metric, prediction_file, run_dir)
+                    state.record_metric(key, metric)
+                    _append_run_log(run_log, "sample_repaired", stage="stage2", key=key)
+                continue
+            except Exception:
+                _append_run_log(run_log, "sample_repair_failed", stage="stage2", key=key)
         try:
             stage1_artifact = stage1_artifact_dir / artifact_name(key)
             if stage1_artifact.is_file():
@@ -498,12 +709,22 @@ def _run_stage2_samples(
                 if metric is None:
                     state.record_skip(key, "missing_gt")
                     missing_gt += 1
+                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
                 else:
                     if key not in state.metrics or not _metric_line_exists(metrics_path, key):
                         _append_metric(metrics_path, key, sample, metric, full_mask_path or clip_mask_path, run_dir)
                     state.record_metric(key, metric)
+            _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
         except Exception as exc:
             state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+            _append_run_log(
+                run_log,
+                "sample_failed",
+                stage="stage2",
+                key=key,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             stage2_failed += 1
     return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
 
@@ -524,6 +745,7 @@ def _run_stage2_samples_cached(
     cache_stats: CacheStats,
     scoring_mode: str,
     scores_file: str | None,
+    run_log: Path,
 ) -> tuple[int, int, int, int, int]:
     stage1_completed = 0
     stage1_failed = 0
@@ -546,10 +768,63 @@ def _run_stage2_samples_cached(
             segmenter = segmenter_factory()
         return segmenter
 
-    # Batch pass 1: score all samples first. This keeps LongCLIP work separate
-    # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
     for sample in samples:
         key = sample_key(sample)
+        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+        result_path = sample_dir / "result.json"
+        status = _stage2_sample_status(
+            sample=sample,
+            run_dir=run_dir,
+            stage2_artifact_dir=stage2_artifact_dir,
+            metrics_path=metrics_path,
+            state=state,
+            eval_metrics=cfg.runtime.eval_metrics,
+        )
+        if status == "complete" and cfg.runtime.resume:
+            state.record_completed(key)
+            stage1_completed += 1
+            stage2_completed += 1
+            if state.skips.get(key) == "missing_gt":
+                missing_gt += 1
+                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+            else:
+                _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
+            continue
+        if status == "result_only" and cfg.runtime.resume:
+            try:
+                result = StageTwoResult.from_dict(json.loads(result_path.read_text()))
+                prediction_path = result.full_mask_path or result.clip_mask_path
+                prediction_file = run_dir / prediction_path
+                if not prediction_file.is_file():
+                    raise FileNotFoundError(prediction_file)
+                metric = _compute_stage2_metric(
+                    sample=sample,
+                    prediction_path=prediction_file,
+                    gt_resources=gt_resources,
+                )
+                stage1_completed += 1
+                stage2_completed += 1
+                if metric is None:
+                    state.record_skip(key, "missing_gt")
+                    missing_gt += 1
+                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+                else:
+                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
+                        _append_metric(metrics_path, key, sample, metric, prediction_file, run_dir)
+                    state.record_metric(key, metric)
+                    _append_run_log(run_log, "sample_repaired", stage="stage2", key=key)
+                continue
+            except Exception as exc:
+                _append_run_log(
+                    run_log,
+                    "sample_repair_failed",
+                    stage="stage2",
+                    key=key,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+        # Batch pass 1: score remaining samples first. This keeps LongCLIP work separate
+        # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
         try:
             clauses = chunk_expression(sample.sentence, force_single_clause=cfg.method.force_single_clause)
             frame_indices = select_sampled_positions(len(sample.frame_names), cfg.method.tsg_stride, cfg.method.tsg_max_samples)
@@ -562,6 +837,13 @@ def _run_stage2_samples_cached(
                 scorer_identity=_scorer_identity(scoring_mode, scores_file, cfg),
             )
             score_payload = cache.read_json("qframe_scores", qframe_fp, stats=cache_stats, kind="qframe")
+            _append_run_log(
+                run_log,
+                "cache_hit" if score_payload and score_payload.get("scores") is not None else "cache_miss",
+                stage="qframe_scores",
+                kind="qframe",
+                key=key,
+            )
             if score_payload and score_payload.get("scores") is not None:
                 score_maps = _scores_from_json(score_payload["scores"])
             else:
@@ -626,6 +908,7 @@ def _run_stage2_samples_cached(
                         "result": stage1_result.to_dict(),
                     },
                 )
+                _append_run_log(run_log, "cache_write", stage="stage1_plans", kind="stage1", key=key)
             stage1_result.write_json(stage1_artifact_dir / artifact_name(key))
             context["stage1_result"] = stage1_result
             context["stage1_fp"] = stage1_fp
@@ -633,6 +916,14 @@ def _run_stage2_samples_cached(
             stage1_completed += 1
         except Exception as exc:
             state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+            _append_run_log(
+                run_log,
+                "sample_failed",
+                stage="stage1",
+                key=key,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             stage1_failed += 1
             stage2_failed += 1
 
@@ -654,11 +945,13 @@ def _run_stage2_samples_cached(
             prediction_text = ""
             clip_indices = list(stage1_result.selected_clip_indices)
             if _cache_file_available(cache, clip_cache_mask, clip_cache_result, cache_stats, "clip_mask"):
+                _append_run_log(run_log, "cache_hit", stage="clip_masks", kind="clip_mask", key=key)
                 copy_or_link(clip_cache_mask, clip_mask_path)
                 clip_payload = json.loads(clip_cache_result.read_text())
                 prediction_text = str(clip_payload.get("prediction_text") or "")
                 clip_indices = [int(item) for item in clip_payload.get("clip_indices", clip_indices)]
             else:
+                _append_run_log(run_log, "cache_miss", stage="clip_masks", kind="clip_mask", key=key)
                 frames = _load_sample_frames(sample)
                 clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
                 if not clip_indices:
@@ -687,6 +980,7 @@ def _run_stage2_samples_cached(
                         "prediction_text": prediction_text,
                     },
                 )
+                _append_run_log(run_log, "cache_write", stage="clip_masks", kind="clip_mask", key=key)
             context["clip_fp"] = clip_fp
             context["clip_indices"] = clip_indices
             context["clip_mask_path"] = clip_mask_path
@@ -694,6 +988,14 @@ def _run_stage2_samples_cached(
             clipped_contexts.append(context)
         except Exception as exc:
             state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+            _append_run_log(
+                run_log,
+                "sample_failed",
+                stage="stage2",
+                key=key,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             stage2_failed += 1
     _release_sa2va_runtime()
 
@@ -726,8 +1028,10 @@ def _run_stage2_samples_cached(
                 full_cache_result = full_cache_dir / "result.json"
                 full_mask_path = sample_dir / "full_masks.npy"
                 if _cache_file_available(cache, full_cache_mask, full_cache_result, cache_stats, "full_mask"):
+                    _append_run_log(run_log, "cache_hit", stage="full_masks", kind="full_mask", key=key)
                     copy_or_link(full_cache_mask, full_mask_path)
                 else:
+                    _append_run_log(run_log, "cache_miss", stage="full_masks", kind="full_mask", key=key)
                     frames = _load_sample_frames(sample)
                     full_masks = propagate_with_sam2(
                         frames=frames,
@@ -754,6 +1058,7 @@ def _run_stage2_samples_cached(
                             "clip_indices": clip_indices,
                         },
                     )
+                    _append_run_log(run_log, "cache_write", stage="full_masks", kind="full_mask", key=key)
             else:
                 warnings.append("sam2_disabled")
 
@@ -776,6 +1081,14 @@ def _run_stage2_samples_cached(
             full_contexts.append(context)
         except Exception as exc:
             state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+            _append_run_log(
+                run_log,
+                "sample_failed",
+                stage="stage2",
+                key=key,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             stage2_failed += 1
 
     # Batch pass 5: compute or restore all metrics after masks are complete.
@@ -788,6 +1101,13 @@ def _run_stage2_samples_cached(
             prediction_path = full_mask_path or clip_mask_path
             metric_fp = metrics_fingerprint(str(context["full_fp"]), _gt_identity(sample, cfg))
             metric_payload = cache.read_json("metrics", metric_fp, stats=cache_stats, kind="metrics")
+            _append_run_log(
+                run_log,
+                "cache_hit" if metric_payload and metric_payload.get("metric") else "cache_miss",
+                stage="metrics",
+                kind="metrics",
+                key=key,
+            )
             if metric_payload and metric_payload.get("metric"):
                 metric = {name: float(value) for name, value in metric_payload["metric"].items()}
             else:
@@ -807,13 +1127,16 @@ def _run_stage2_samples_cached(
                             "metric": metric,
                         },
                     )
+                    _append_run_log(run_log, "cache_write", stage="metrics", kind="metrics", key=key)
             if metric is None:
                 state.record_skip(key, "missing_gt")
                 missing_gt += 1
+                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
             else:
                 if key not in state.metrics or not _metric_line_exists(metrics_path, key):
                     _append_metric(metrics_path, key, sample, metric, prediction_path, run_dir)
                 state.record_metric(key, metric)
+                _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
     return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
 
 

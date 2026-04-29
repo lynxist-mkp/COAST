@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tomllib
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -58,10 +59,86 @@ def test_gpu_runtime_check_reports_missing_packages() -> None:
     report = check_gpu_runtime(import_module=missing_import, nvidia_smi=lambda: "")
 
     assert report.ok is False
-    assert any("torch: missing" in issue for issue in report.issues)
-    assert any("vllm: missing" in issue for issue in report.issues)
-    assert any("flash_attn: missing" in issue for issue in report.issues)
+    assert any("nvidia_smi: no gpu reported" in issue for issue in report.issues)
+    for package_name in (
+        "torch",
+        "torchvision",
+        "vllm",
+        "flash_attn",
+        "ftfy",
+        "pillow",
+        "setuptools",
+        "transformers",
+        "qwen_vl_utils",
+        "hydra",
+        "omegaconf",
+    ):
+        assert any(f"{package_name}: missing" in issue for issue in report.issues)
     assert "UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh" in report.recommendation
+
+
+def test_gpu_runtime_check_rejects_cpu_only_torch() -> None:
+    fake_torch = SimpleNamespace(
+        __version__="2.8.0",
+        version=SimpleNamespace(cuda=None),
+        cuda=SimpleNamespace(is_available=lambda: False, device_count=lambda: 0),
+    )
+    fake_modules = {
+        "torch": fake_torch,
+        "torchvision": SimpleNamespace(__version__="0.23.0"),
+        "vllm": SimpleNamespace(__version__="0.10.0"),
+        "flash_attn": SimpleNamespace(__version__="2.8.3"),
+        "ftfy": SimpleNamespace(__version__="6.3.0"),
+        "PIL": SimpleNamespace(__version__="11.0.0"),
+        "setuptools": SimpleNamespace(__version__="80.9.0"),
+        "transformers": SimpleNamespace(__version__="4.57.0"),
+        "qwen_vl_utils": SimpleNamespace(__version__="0.0.11"),
+        "hydra": SimpleNamespace(__version__="1.3.2"),
+        "omegaconf": SimpleNamespace(__version__="2.3.0"),
+    }
+
+    def import_module(name: str):
+        return fake_modules[name]
+
+    report = check_gpu_runtime(import_module=import_module, nvidia_smi=lambda: "Fake GPU, 12.0, 0000")
+
+    assert report.ok is False
+    assert any(issue == "torch_cuda: cpu-build" for issue in report.issues)
+    assert any(detail == "torch: 2.8.0" for detail in report.details)
+
+
+def test_gpu_runtime_check_accepts_full_gpu_stack() -> None:
+    fake_torch = SimpleNamespace(
+        __version__="2.8.0",
+        version=SimpleNamespace(cuda="12.8"),
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            device_count=lambda: 1,
+            get_device_name=lambda index: "Fake GPU",
+        ),
+    )
+    fake_modules = {
+        "torch": fake_torch,
+        "torchvision": SimpleNamespace(__version__="0.23.0"),
+        "vllm": SimpleNamespace(__version__="0.10.0"),
+        "flash_attn": SimpleNamespace(__version__="2.8.3"),
+        "ftfy": SimpleNamespace(__version__="6.3.0"),
+        "PIL": SimpleNamespace(__version__="11.0.0"),
+        "setuptools": SimpleNamespace(__version__="80.9.0"),
+        "transformers": SimpleNamespace(__version__="4.57.0"),
+        "qwen_vl_utils": SimpleNamespace(__version__="0.0.11"),
+        "hydra": SimpleNamespace(__version__="1.3.2"),
+        "omegaconf": SimpleNamespace(__version__="2.3.0"),
+    }
+
+    def import_module(name: str):
+        return fake_modules[name]
+
+    report = check_gpu_runtime(import_module=import_module, nvidia_smi=lambda: "Fake GPU, 12.8, 0000")
+
+    assert report.ok is True
+    assert any(detail == "gpu: Fake GPU" for detail in report.details)
+    assert any(detail == "pillow: 11.0.0" for detail in report.details)
 
 
 def test_sync_gpu_dry_run_prints_uv_torch_backend_auto() -> None:
@@ -152,7 +229,7 @@ def test_doctor_strict_gpu_fails_when_torch_is_missing(tmp_path: Path) -> None:
         "COAST_DATA_ROOT": str(tmp_path / "data"),
         "COAST_MODEL_ROOT": str(tmp_path / "models"),
         "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
-        "COAST_DOCTOR_FORCE_MISSING": "torch,vllm,flash_attn",
+        "COAST_DOCTOR_FORCE_MISSING": "torch,torchvision,vllm,flash_attn,ftfy,PIL,setuptools,transformers,qwen_vl_utils,hydra,omegaconf",
     }
 
     result = subprocess.run(
@@ -168,4 +245,6 @@ def test_doctor_strict_gpu_fails_when_torch_is_missing(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert "strict_gpu: failed" in result.stdout
     assert "torch: missing" in result.stdout
+    assert "strict_gpu_issue: torchvision: missing" in result.stdout
+    assert "strict_gpu_issue: pillow: missing" in result.stdout
     assert "UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh" in result.stdout

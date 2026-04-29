@@ -20,7 +20,7 @@ QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeV
   - GPU 设置使用 uv 来选择 PyTorch CUDA 后端，而不是硬编码某一种架构。
   - vLLM 通过官方 uv/PyTorch 后端路径安装。
   - FlashAttention 的安装被限制为官方预编译 wheel；COAST 不会悄悄从源码编译它。
-  - `coast doctor --strict-gpu` 会检查 CUDA、PyTorch、vLLM、FlashAttention、LongCLIP、Sa2VA、SAM2 以及数据集/模型路径。
+  - `coast doctor --strict-gpu` 会检查 `nvidia-smi`、CUDA 版 PyTorch、`torchvision`、`vllm`、`flash_attn`、`ftfy`、`pillow`、`setuptools`、`transformers`、`qwen_vl_utils`、`hydra`、`omegaconf`，并继续输出数据集/模型路径状态。
 
 - 数据与 key：
   - MeViS V1 key 集固定为 `keys/mevis_v1.txt`，包含 793 个 key。
