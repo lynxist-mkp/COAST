@@ -142,6 +142,8 @@ class RunsPageContext:
     page_state: PageState
     last_indexed_at: str
     export_label: str
+    export_href: str
+    export_enabled: bool
     locale: str
 
 
@@ -206,6 +208,8 @@ class RunDetailPageContext:
     failure_records: list[FailureRecordView]
     last_indexed_at: str
     export_label: str
+    export_href: str
+    export_enabled: bool
     locale: str
 
 
@@ -229,6 +233,8 @@ class FailuresPageContext:
     page_state: PageState
     last_indexed_at: str
     export_label: str
+    export_href: str
+    export_enabled: bool
     locale: str
 
 
@@ -256,6 +262,8 @@ class ComparePageContext:
     page_state: PageState
     last_indexed_at: str
     export_label: str
+    export_href: str
+    export_enabled: bool
     locale: str
 
 
@@ -324,6 +332,8 @@ class ReviewsPageContext:
     page_state: PageState
     last_indexed_at: str
     export_label: str
+    export_href: str
+    export_enabled: bool
     locale: str
 
 
@@ -355,6 +365,8 @@ class SampleReviewPageContext:
     page_state: PageState
     last_indexed_at: str
     export_label: str
+    export_href: str
+    export_enabled: bool
     locale: str
     run: RunSummaryView | None = None
     dataset: str = ""
@@ -539,6 +551,156 @@ def _parse_updated_at_ts(value: str) -> float:
         return 0.0
 
 
+def _compare_export_href(*, run_paths: list[str], locale: str) -> str:
+    if len(run_paths) < 2:
+        return ""
+    query = "&".join(f"run_path={quote(path, safe='')}" for path in run_paths)
+    return f"/compare/export?{query}&format=csv&lang={locale}"
+
+
+def _reviews_export_href(*, filters: ReviewsFilterState, locale: str) -> str:
+    return (
+        f"/reviews/export?run_path={quote(filters.run_path, safe='')}"
+        f"&review_status={quote(filters.review_status, safe='')}"
+        f"&queued_for_review={quote(filters.queued_for_review, safe='')}"
+        f"&bookmarked={quote(filters.bookmarked, safe='')}"
+        f"&tag={quote(filters.tag, safe='')}&q={quote(filters.q, safe='')}"
+        f"&format=csv&lang={locale}"
+    )
+
+
+def build_compare_rows(
+    *,
+    selected_runs: list[RunSummaryView],
+    failures: list[FailureIndexRecord] | None = None,
+) -> list[CompareRow]:
+    failure_records = [record for record in list(failures or []) if record.run_path in {run.run_path for run in selected_runs}]
+
+    def failure_count(run_path: str, *, stage: str | None = None, kind: str | None = None) -> int:
+        return sum(
+            1
+            for record in failure_records
+            if record.run_path == run_path
+            and (stage is None or record.stage == stage)
+            and (kind is None or record.failure_kind == kind)
+        )
+
+    rows = [
+        CompareRow(label="J", values=[f"{run.j_score:.3f}" for run in selected_runs]),
+        CompareRow(label="F", values=[f"{run.f_score:.3f}" for run in selected_runs]),
+        CompareRow(label="J&F", values=[f"{run.jf_score:.3f}" for run in selected_runs]),
+        CompareRow(label="metrics_count", values=[str(run.metrics_count) for run in selected_runs]),
+        CompareRow(label="selected_count", values=[str(run.selected_count) for run in selected_runs]),
+        CompareRow(label="completed_count", values=[str(run.completed_count) for run in selected_runs]),
+        CompareRow(label="missing_gt", values=[str(run.missing_gt) for run in selected_runs]),
+        CompareRow(label="cache_hits", values=[str(run.cache_hits) for run in selected_runs]),
+        CompareRow(label="cache_misses", values=[str(run.cache_misses) for run in selected_runs]),
+        CompareRow(label="stage1_failures", values=[str(failure_count(run.run_path, stage="stage1")) for run in selected_runs]),
+        CompareRow(label="stage2_failures", values=[str(failure_count(run.run_path, stage="stage2")) for run in selected_runs]),
+        CompareRow(
+            label="sample_repair_failed",
+            values=[str(failure_count(run.run_path, kind="sample_repair_failed")) for run in selected_runs],
+        ),
+    ]
+    return [CompareRow(label=row.label, values=row.values, differs=len(set(row.values)) > 1) for row in rows]
+
+
+def build_review_sample_views(
+    *,
+    samples: list[SampleIndexRecord] | None = None,
+    review_records: list[object] | None = None,
+    locale: str = "zh",
+) -> list[ReviewSampleView]:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    review_map = {
+        (str(getattr(record, "run_path", "")), str(getattr(record, "sample_key", ""))): record
+        for record in list(review_records or [])
+    }
+    sample_rows: list[ReviewSampleView] = []
+    for sample in list(samples or []):
+        record = review_map.get((sample.run_path, sample.sample_key))
+        record_review_status = str(getattr(record, "review_status", "") or ui["reviews_page"]["default_review_status"])
+        record_tags = list(getattr(record, "tags", []) or [])
+        record_bookmarked = bool(getattr(record, "bookmarked", False))
+        record_queued = bool(getattr(record, "queued_for_review", False))
+        record_updated_at = str(getattr(record, "updated_at", "") or "")
+        sample_rows.append(
+            ReviewSampleView(
+                run_path=sample.run_path,
+                run_id=sample.run_id,
+                experiment=sample.experiment,
+                sample_key=sample.sample_key,
+                dataset=sample.dataset,
+                video=sample.video,
+                exp_id=sample.exp_id,
+                sentence=sample.sentence,
+                has_metrics=sample.has_metrics,
+                has_failure=sample.has_failure,
+                review_status=record_review_status,
+                tags=record_tags,
+                bookmarked=record_bookmarked,
+                queued_for_review=record_queued,
+                updated_at=record_updated_at,
+                updated_at_ts=_parse_updated_at_ts(record_updated_at),
+                sample_order=sample.sample_order,
+                run_updated_at_ts=sample.run_updated_at_ts,
+                sample_review_href=(
+                    f"/sample-review?run_path={quote(sample.run_path, safe='')}&sample_key={quote(sample.sample_key, safe='')}&lang={normalized_locale}"
+                ),
+            )
+        )
+    return sample_rows
+
+
+def filter_review_sample_views(
+    *,
+    records: list[ReviewSampleView],
+    filters: ReviewsFilterState,
+    locale: str = "zh",
+) -> tuple[list[ReviewSampleView], str]:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    source_rows = list(records)
+    default_view_notice = ""
+    if not filters.has_explicit_filters:
+        queued_rows = [item for item in source_rows if item.queued_for_review]
+        if queued_rows:
+            source_rows = queued_rows
+            default_view_notice = ui["reviews_page"]["default_queue_notice"]
+        else:
+            default_view_notice = ui["reviews_page"]["fallback_all_notice"]
+
+    lowered_query = filters.q.lower()
+    lowered_tag = filters.tag.lower()
+    filtered_rows = [
+        row
+        for row in source_rows
+        if (not filters.run_path or filters.run_path == row.run_path)
+        and (not filters.review_status or filters.review_status == row.review_status)
+        and _bool_filter_matches(row.queued_for_review, filters.queued_for_review)
+        and _bool_filter_matches(row.bookmarked, filters.bookmarked)
+        and (not lowered_tag or any(lowered_tag == item.lower() for item in row.tags))
+        and (
+            not lowered_query
+            or lowered_query in row.sample_key.lower()
+            or lowered_query in row.video.lower()
+            or lowered_query in row.sentence.lower()
+        )
+    ]
+    filtered_rows.sort(
+        key=lambda item: (
+            -int(item.queued_for_review),
+            -int(item.bookmarked),
+            -item.updated_at_ts,
+            -item.run_updated_at_ts,
+            item.run_path,
+            item.sample_order,
+        )
+    )
+    return filtered_rows, default_view_notice
+
+
 def build_run_detail_page_context(
     *,
     run: RunSummaryView,
@@ -601,6 +763,8 @@ def build_run_detail_page_context(
         ),
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
+        export_href=f"/runs/{run.run_path}/export?format=csv&lang={normalized_locale}",
+        export_enabled=True,
         locale=normalized_locale,
     )
 
@@ -649,6 +813,8 @@ def build_runs_page_context(
             page_state="empty",
             last_indexed_at=last_indexed_at,
             export_label=ui["topbar"]["export_summary"],
+            export_href="",
+            export_enabled=False,
             locale=normalized_locale,
         )
 
@@ -673,6 +839,8 @@ def build_runs_page_context(
         page_state=page_state,
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
+        export_href="",
+        export_enabled=False,
         locale=normalized_locale,
     )
 
@@ -762,6 +930,8 @@ def build_failures_page_context(
         page_state=page_state,
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
+        export_href="",
+        export_enabled=False,
         locale=normalized_locale,
     )
 
@@ -804,6 +974,8 @@ def build_compare_page_context(
             page_state="empty",
             last_indexed_at=last_indexed_at,
             export_label=ui["topbar"]["export_summary"],
+            export_href="",
+            export_enabled=False,
             locale=normalized_locale,
         )
 
@@ -819,39 +991,13 @@ def build_compare_page_context(
             page_state="selection_required",
             last_indexed_at=last_indexed_at,
             export_label=ui["topbar"]["export_summary"],
+            export_href="",
+            export_enabled=False,
             locale=normalized_locale,
         )
 
     localized_runs = [localize_run_summary(run, normalized_locale) for run in selected_runs]
-    failure_records = [record for record in list(failures or []) if record.run_path in selected_paths]
-
-    def failure_count(run_path: str, *, stage: str | None = None, kind: str | None = None) -> int:
-        return sum(
-            1
-            for record in failure_records
-            if record.run_path == run_path
-            and (stage is None or record.stage == stage)
-            and (kind is None or record.failure_kind == kind)
-        )
-
-    rows = [
-        CompareRow(label="J", values=[f"{run.j_score:.3f}" for run in localized_runs]),
-        CompareRow(label="F", values=[f"{run.f_score:.3f}" for run in localized_runs]),
-        CompareRow(label="J&F", values=[f"{run.jf_score:.3f}" for run in localized_runs]),
-        CompareRow(label="metrics_count", values=[str(run.metrics_count) for run in localized_runs]),
-        CompareRow(label="selected_count", values=[str(run.selected_count) for run in localized_runs]),
-        CompareRow(label="completed_count", values=[str(run.completed_count) for run in localized_runs]),
-        CompareRow(label="missing_gt", values=[str(run.missing_gt) for run in localized_runs]),
-        CompareRow(label="cache_hits", values=[str(run.cache_hits) for run in localized_runs]),
-        CompareRow(label="cache_misses", values=[str(run.cache_misses) for run in localized_runs]),
-        CompareRow(label="stage1_failures", values=[str(failure_count(run.run_path, stage="stage1")) for run in selected_runs]),
-        CompareRow(label="stage2_failures", values=[str(failure_count(run.run_path, stage="stage2")) for run in selected_runs]),
-        CompareRow(
-            label="sample_repair_failed",
-            values=[str(failure_count(run.run_path, kind="sample_repair_failed")) for run in selected_runs],
-        ),
-    ]
-    rows = [CompareRow(label=row.label, values=row.values, differs=len(set(row.values)) > 1) for row in rows]
+    rows = build_compare_rows(selected_runs=localized_runs, failures=failures)
 
     warnings: list[str] = []
     if len({run.stage for run in selected_runs}) > 1 or len({run.backend for run in selected_runs}) > 1 or len({run.scoring_mode for run in selected_runs}) > 1:
@@ -868,6 +1014,8 @@ def build_compare_page_context(
         page_state="default",
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
+        export_href=_compare_export_href(run_paths=selected_paths, locale=normalized_locale),
+        export_enabled=True,
         locale=normalized_locale,
     )
 
@@ -922,84 +1070,8 @@ def build_reviews_page_context(
         NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
-    review_map = {
-        (str(getattr(record, "run_path", "")), str(getattr(record, "sample_key", ""))): record
-        for record in list(review_records or [])
-    }
-    sample_rows: list[ReviewSampleView] = []
-    for sample in list(samples or []):
-        record = review_map.get((sample.run_path, sample.sample_key))
-        record_review_status = str(getattr(record, "review_status", "") or ui["reviews_page"]["default_review_status"])
-        record_tags = list(getattr(record, "tags", []) or [])
-        record_bookmarked = bool(getattr(record, "bookmarked", False))
-        record_queued = bool(getattr(record, "queued_for_review", False))
-        record_updated_at = str(getattr(record, "updated_at", "") or "")
-        sample_rows.append(
-            ReviewSampleView(
-                run_path=sample.run_path,
-                run_id=sample.run_id,
-                experiment=sample.experiment,
-                sample_key=sample.sample_key,
-                dataset=sample.dataset,
-                video=sample.video,
-                exp_id=sample.exp_id,
-                sentence=sample.sentence,
-                has_metrics=sample.has_metrics,
-                has_failure=sample.has_failure,
-                review_status=record_review_status,
-                tags=record_tags,
-                bookmarked=record_bookmarked,
-                queued_for_review=record_queued,
-                updated_at=record_updated_at,
-                updated_at_ts=_parse_updated_at_ts(record_updated_at),
-                sample_order=sample.sample_order,
-                run_updated_at_ts=sample.run_updated_at_ts,
-                sample_review_href=(
-                    f"/sample-review?run_path={quote(sample.run_path, safe='')}&sample_key={quote(sample.sample_key, safe='')}&lang={normalized_locale}"
-                ),
-            )
-        )
-
-    source_rows = list(sample_rows)
-    default_view_notice = ""
-    if not filters.has_explicit_filters:
-        queued_rows = [item for item in source_rows if item.queued_for_review]
-        if queued_rows:
-            source_rows = queued_rows
-            default_view_notice = ui["reviews_page"]["default_queue_notice"]
-        else:
-            default_view_notice = ui["reviews_page"]["fallback_all_notice"]
-
-    lowered_query = filters.q.lower()
-    lowered_tag = filters.tag.lower()
-    filtered_rows = [
-        row
-        for row in source_rows
-        if (not filters.run_path or filters.run_path == row.run_path)
-        and (not filters.review_status or filters.review_status == row.review_status)
-        and _bool_filter_matches(row.queued_for_review, filters.queued_for_review)
-        and _bool_filter_matches(row.bookmarked, filters.bookmarked)
-        and (
-            not lowered_tag
-            or any(lowered_tag == item.lower() for item in row.tags)
-        )
-        and (
-            not lowered_query
-            or lowered_query in row.sample_key.lower()
-            or lowered_query in row.video.lower()
-            or lowered_query in row.sentence.lower()
-        )
-    ]
-    filtered_rows.sort(
-        key=lambda item: (
-            -int(item.queued_for_review),
-            -int(item.bookmarked),
-            -item.updated_at_ts,
-            -item.run_updated_at_ts,
-            item.run_path,
-            item.sample_order,
-        )
-    )
+    sample_rows = build_review_sample_views(samples=samples, review_records=review_records, locale=normalized_locale)
+    filtered_rows, default_view_notice = filter_review_sample_views(records=sample_rows, filters=filters, locale=normalized_locale)
 
     page_state: PageState = "default"
     if not sample_rows:
@@ -1059,6 +1131,8 @@ def build_reviews_page_context(
         page_state=page_state,
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
+        export_href=_reviews_export_href(filters=filters, locale=normalized_locale),
+        export_enabled=True,
         locale=normalized_locale,
     )
 
@@ -1137,6 +1211,8 @@ def build_sample_review_page_context(
         page_state=page_state,
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
+        export_href="",
+        export_enabled=False,
         locale=normalized_locale,
         run=run,
         dataset=dataset,

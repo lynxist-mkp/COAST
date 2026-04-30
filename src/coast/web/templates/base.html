@@ -59,7 +59,11 @@
               {{ ui.language.en }}
             </a>
           </div>
-          <button type="button" class="action-button">{{ page.export_label }}</button>
+          {% if page.export_enabled and page.export_href %}
+            <a class="action-button" href="{{ page.export_href }}">{{ page.export_label }}</a>
+          {% else %}
+            <button type="button" class="action-button" disabled aria-disabled="true">{{ page.export_label }}</button>
+          {% endif %}
         </header>
         {% block content %}{% endblock %}
       </main>

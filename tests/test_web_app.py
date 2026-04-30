@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 from pathlib import Path
 
@@ -9,6 +11,11 @@ from PIL import Image
 
 from coast.cli import build_parser, cmd_web
 from coast.web.app import create_app
+
+
+def _read_csv_rows(content: bytes) -> list[dict[str, str]]:
+    reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
+    return list(reader)
 
 
 def _write_metrics_jsonl(run_dir: Path, metrics: dict[str, dict[str, float]]) -> None:
@@ -480,6 +487,34 @@ def test_run_detail_renders_summary_and_failure_sections(tmp_path: Path) -> None
     assert "/sample-review?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;sample_key=mevis%2Fvid1%2F2&amp;lang=zh" in response.text
 
 
+def test_run_detail_exposes_csv_export_link_and_download(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    detail_response = client.get("/runs/paper/mevis_v1_main/repair_retry_0426")
+    export_response = client.get("/runs/paper/mevis_v1_main/repair_retry_0426/export?format=csv")
+
+    assert detail_response.status_code == 200
+    assert "/runs/paper/mevis_v1_main/repair_retry_0426/export?format=csv&amp;lang=zh" in detail_response.text
+    assert export_response.status_code == 200
+    assert export_response.headers["content-type"].startswith("text/csv")
+    assert "attachment; filename=" in export_response.headers["content-disposition"]
+    rows = _read_csv_rows(export_response.content)
+    assert len(rows) == 1
+    assert rows[0]["run_id"] == "repair_retry_0426"
+    assert rows[0]["stage2_failures"] == "1"
+    assert rows[0]["sample_failed"] == "1"
+
+
+def test_run_export_rejects_non_csv_format(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/runs/paper/mevis_v1_main/stage2_eval_0428/export?format=json")
+
+    assert response.status_code == 400
+
+
 def test_run_detail_can_render_english_locale(tmp_path: Path) -> None:
     output_root, cache_root = _build_sample_app(tmp_path)
     client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
@@ -599,6 +634,8 @@ def test_compare_page_prompts_for_two_runs_by_default(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert "对比" in response.text
     assert "至少选择 2 个运行后才会显示正式对比结果。" in response.text
+    assert "导出摘要" in response.text
+    assert "aria-disabled=\"true\"" in response.text
 
 
 def test_compare_page_can_render_english_locale(tmp_path: Path) -> None:
@@ -627,6 +664,37 @@ def test_compare_page_renders_diff_table_for_two_runs(tmp_path: Path) -> None:
     assert "metrics_count" in response.text
     assert "cache_hits" in response.text
     assert "sample_repair_failed" in response.text
+    assert "/compare/export?run_path=paper%2Fmevis_v1_main%2Fstage2_eval_0428&amp;run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;format=csv&amp;lang=zh" in response.text
+
+
+def test_compare_export_requires_two_runs_and_returns_csv(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    invalid = client.get("/compare/export?run_path=paper/mevis_v1_main/stage2_eval_0428&format=csv")
+    valid = client.get(
+        "/compare/export?run_path=paper/mevis_v1_main/stage2_eval_0428&run_path=paper/mevis_v1_main/repair_retry_0426&format=csv"
+    )
+
+    assert invalid.status_code == 400
+    assert valid.status_code == 200
+    assert valid.headers["content-type"].startswith("text/csv")
+    rows = _read_csv_rows(valid.content)
+    assert rows[0]["field"] == "J"
+    assert rows[0]["differs"] == "true"
+    assert rows[0]["paper/mevis_v1_main/stage2_eval_0428"] == "0.300"
+    assert rows[0]["paper/mevis_v1_main/repair_retry_0426"] == "0.200"
+
+
+def test_compare_export_rejects_non_csv_format(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get(
+        "/compare/export?run_path=paper/mevis_v1_main/stage2_eval_0428&run_path=paper/mevis_v1_main/repair_retry_0426&format=json"
+    )
+
+    assert response.status_code == 400
 
 
 def test_compare_page_warns_when_selected_runs_are_not_directly_comparable(tmp_path: Path) -> None:
@@ -860,6 +928,60 @@ def test_reviews_page_supports_filters_and_query_search(tmp_path: Path) -> None:
     assert "person near the bench" in response.text
     assert "dog beside the bench" not in response.text
     assert "repair candidate two" not in response.text
+
+
+def test_reviews_page_exposes_export_link_and_downloads_all_filtered_rows(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+    client.app.state.review_store.upsert(
+        run_path="paper/mevis_v1_main/stage2_eval_0428",
+        sample_key="mevis/vid1/0",
+        review_status="已审查",
+        tags=["alpha", "focus"],
+        note="done",
+        bookmarked=True,
+        queued_for_review=False,
+    )
+
+    page_response = client.get(
+        "/reviews?run_path=paper/mevis_v1_main/stage2_eval_0428&review_status=已审查&bookmarked=true&tag=focus&q=person&page=2&page_size=2"
+    )
+    export_response = client.get(
+        "/reviews/export?run_path=paper/mevis_v1_main/stage2_eval_0428&review_status=已审查&bookmarked=true&tag=focus&q=person&page=2&page_size=2&format=csv"
+    )
+
+    assert page_response.status_code == 200
+    assert "/reviews/export?run_path=paper%2Fmevis_v1_main%2Fstage2_eval_0428&amp;review_status=%E5%B7%B2%E5%AE%A1%E6%9F%A5&amp;queued_for_review=&amp;bookmarked=true&amp;tag=focus&amp;q=person&amp;format=csv&amp;lang=zh" in page_response.text
+    assert export_response.status_code == 200
+    assert export_response.headers["content-type"].startswith("text/csv")
+    rows = _read_csv_rows(export_response.content)
+    assert len(rows) == 1
+    assert rows[0]["sample_key"] == "mevis/vid1/0"
+    assert rows[0]["tags"] == "alpha; focus"
+    assert rows[0]["bookmarked"] == "true"
+
+
+def test_reviews_export_uses_default_review_values_and_ignores_pagination(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews/export?run_path=paper/mevis_v1_main/stage2_eval_0428&page=2&page_size=1&format=csv")
+
+    assert response.status_code == 200
+    rows = _read_csv_rows(response.content)
+    assert len(rows) == 2
+    assert {row["sample_key"] for row in rows} == {"mevis/vid1/0", "mevis/vid1/1"}
+    assert all(row["review_status"] == "待审查" for row in rows)
+    assert all(row["bookmarked"] == "false" for row in rows)
+
+
+def test_reviews_export_rejects_non_csv_format(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews/export?format=json")
+
+    assert response.status_code == 400
 
 
 def test_reviews_page_supports_pagination(tmp_path: Path) -> None:

@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from coast.reports.failures import collect_failure_records
 from coast.reports.run_validation import load_run_bundle, validate_run_bundle
 
+from .exporters import build_compare_csv, build_reviews_csv, build_run_summary_csv
 from .i18n import get_ui_text, normalize_locale
 from .review_store import REVIEW_STATUS_OPTIONS
 from .sample_review import load_sample_review_data, render_mask_overlay, resolve_frame_path, sample_options
@@ -20,9 +21,12 @@ from .viewmodels import (
     FailureRecordView,
     FailureRunOption,
     SampleReviewPreview,
+    build_compare_rows,
     build_compare_page_context,
     build_failures_page_context,
+    build_review_sample_views,
     build_reviews_page_context,
+    filter_review_sample_views,
     build_run_detail_page_context,
     build_runs_page_context,
     build_sample_review_page_context,
@@ -50,6 +54,19 @@ def _resolve_snapshot_run(request: Request, run_path: str, ui: dict[str, object]
     if run is None:
         raise HTTPException(status_code=404, detail=ui["detail"]["not_found"])
     return snapshot, run
+
+
+def _require_csv_format(export_format: str) -> None:
+    if (export_format or "csv").strip().lower() != "csv":
+        raise HTTPException(status_code=400, detail="Only csv export is supported.")
+
+
+def _csv_download_response(*, content: bytes, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -107,6 +124,23 @@ async def runs_index(
             "ui": ui,
             "locale": locale,
         },
+    )
+
+
+@router.get("/runs/{run_path:path}/export")
+async def run_detail_export(
+    request: Request,
+    run_path: str,
+    format: str = "csv",
+    lang: str = "",
+) -> Response:
+    _require_csv_format(format)
+    locale = _current_locale(request, lang)
+    ui = get_ui_text(locale)
+    snapshot, run = _resolve_snapshot_run(request, run_path, ui)
+    return _csv_download_response(
+        content=build_run_summary_csv(run=localize_run_summary(run, locale), failures=snapshot.failures),
+        filename=f"run-summary-{run.run_id}.csv",
     )
 
 
@@ -179,6 +213,29 @@ async def failures_index(
     )
 
 
+@router.get("/compare/export")
+async def compare_export(
+    request: Request,
+    run_path: list[str] = Query(default=[]),
+    format: str = "csv",
+    lang: str = "",
+) -> Response:
+    _require_csv_format(format)
+    locale = _current_locale(request, lang)
+    service = getattr(request.app.state, "web_index_service", None)
+    snapshot = service.current_snapshot() if service is not None else None
+    runs = snapshot.runs if snapshot is not None else []
+    selected_paths = [path for path in run_path if path]
+    selected_runs = [localize_run_summary(run, locale) for run in runs if run.run_path in selected_paths]
+    if len(selected_runs) < 2:
+        raise HTTPException(status_code=400, detail="Compare export requires at least 2 runs.")
+    rows = build_compare_rows(selected_runs=selected_runs, failures=snapshot.failures if snapshot is not None else [])
+    return _csv_download_response(
+        content=build_compare_csv(selected_runs=selected_runs, rows=rows),
+        filename="compare.csv",
+    )
+
+
 @router.get("/compare", response_class=HTMLResponse)
 async def compare_index(
     request: Request,
@@ -204,6 +261,50 @@ async def compare_index(
             "ui": ui,
             "locale": locale,
         },
+    )
+
+
+@router.get("/reviews/export")
+async def reviews_export(
+    request: Request,
+    run_path: str = "",
+    review_status: str = "",
+    queued_for_review: str = "",
+    bookmarked: str = "",
+    tag: str = "",
+    q: str = "",
+    format: str = "csv",
+    lang: str = "",
+) -> Response:
+    _require_csv_format(format)
+    locale = _current_locale(request, lang)
+    service = getattr(request.app.state, "web_index_service", None)
+    snapshot = service.current_snapshot() if service is not None else None
+    review_store = getattr(request.app.state, "review_store", None)
+    filters_context = build_reviews_page_context(
+        runs=snapshot.runs if snapshot is not None else [],
+        samples=snapshot.samples if snapshot is not None else [],
+        review_records=review_store.list_records() if review_store is not None else [],
+        last_indexed_at=snapshot.display_label(locale) if snapshot is not None else "",
+        locale=locale,
+        run_path=run_path,
+        review_status=review_status,
+        queued_for_review=queued_for_review,
+        bookmarked=bookmarked,
+        tag=tag,
+        q=q,
+        page=1,
+        page_size=50,
+    )
+    sample_rows = build_review_sample_views(
+        samples=snapshot.samples if snapshot is not None else [],
+        review_records=review_store.list_records() if review_store is not None else [],
+        locale=locale,
+    )
+    filtered_rows, _ = filter_review_sample_views(records=sample_rows, filters=filters_context.filters, locale=locale)
+    return _csv_download_response(
+        content=build_reviews_csv(filtered_rows),
+        filename="reviews.csv",
     )
 
 

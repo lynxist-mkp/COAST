@@ -107,12 +107,13 @@ COAST 已经具备稳定的 run 目录结构、阶段日志、评估结果和基
 
 ## 7. 信息架构
 
-Web v1 围绕 5 个顶层视图组织：
+Web v1 围绕 6 个顶层视图组织：
 
 - `Runs`
 - `Run Detail`
 - `Compare`
 - `Failures`
+- `Reviews`
 - `Sample Review`
 
 默认主导航路径为：
@@ -123,7 +124,8 @@ Web v1 围绕 5 个顶层视图组织：
 
 - `Runs` 是默认首页，不做 landing page。
 - `Compare` 和 `Failures` 是分析入口，不承担首页职责。
-- `Sample Review` 是从 run 或失败分析下钻后的工作台。
+- `Reviews` 是全局审查 inbox，用于跨 run 浏览样例、队列和审查状态。
+- `Sample Review` 是单样例工作台，用于从 run、failure 或 review inbox 下钻后完成具体审查。
 
 ## 8. 状态模型与真相源
 
@@ -391,13 +393,51 @@ ReviewStatus 只属于 Web 的 review data，不属于 run 执行真相。
 - 必须支持 embedded artifact preview，而不只是文件链接。
 - 元信息、产物预览、日志和审查表单应支持联动查看。
 
-### 10.6 导出
+### 10.6 Reviews
+
+#### 目的
+
+提供覆盖所有已索引样例的全局审查 inbox，并承载 review queue、bookmark 和 review status 的跨 run 浏览入口。
+
+#### 必须展示的数据
+
+- `run_path`、`run_id`、`sample_key`
+- `dataset`、`video`、`exp_id`、`sentence`
+- `review_status`
+- `bookmarked`
+- `queued_for_review`
+- `tags`
+- `updated_at`
+- `has_failure`
+- `has_metrics`
+
+#### 核心动作
+
+- 按 run、review status、queue、bookmark、tag 和文本搜索过滤样例
+- 服务端分页浏览所有已索引样例
+- 从列表进入单个样例的 `Sample Review`
+- 导出当前筛选下的审查记录
+
+#### 默认布局偏好
+
+- 以列表和筛选器为主，而不是卡片工作台。
+- 默认优先暴露复查队列；若无队列，再回退到全部样例视图。
+
+### 10.7 导出
 
 系统应支持导出：
 
 - 单 run 摘要
 - 多 run 对比结果
 - 审查记录
+
+首版导出约束固定为：
+
+- 仅支持 `CSV`
+- 导出对象仅包括 `Run Detail` 的 run 摘要、`Compare` 的对比矩阵和 `Reviews` 的审查记录
+- 不支持 `Failures` 单独导出
+- 不支持样例二进制产物导出
+- 不支持 `JSON` 或前端异步导出
 
 导出能力以只读分析结果和 review data 为主，不触发任何实验执行行为。
 
@@ -517,12 +557,19 @@ Web 不应重复实现底层验收逻辑，而应直接建立在现有报表逻�
 
 ## 16. 当前实现进展
 
-截至 `2026-04-30`，Web v1 的 Milestone 1 已实现并验证：
+截至 `2026-04-30`，Web v1 当前已实现并验证的基线包括：
 
 - `Runs` 页面已改为真实 run 索引，不再依赖假数据。
 - 索引由 `WebRunIndexService` 提供，使用 `COAST_OUTPUT_ROOT` 扫描 run 目录，并写入本地 JSON 快照缓存。
 - 页面默认中文，顶部支持 `zh / en` 切换，语言选择会保留在当前会话中。
 - `Run Detail` 只读详情页已经落地，支持从 `Runs` 列表按 `run_path` 下钻，展示运行概览、事件摘要、阶段边界、失败摘要和失败记录。
+- `Failures` 全局页面已落地，支持基于 failure snapshot 的筛选、聚合和样例下钻。
+- `Compare` 页面已落地，支持多 run 的指标、完成度、缓存和失败结构对比。
+- `Sample Review` 已落地，支持样例元信息、Stage1 摘要、frame/mask preview、日志上下文和 review form。
+- `Reviews` 全局审查列表已落地，覆盖所有已索引样例，支持 queue-first 视图、筛选和分页。
+- review data 已独立存放在 Web 本地 SQLite 中，不写回 run 目录。
+- `Sample Review` 已提供按帧原图和 mask overlay 预览接口。
+- Web 首版导出已落地：`Run Detail`、`Compare`、`Reviews` 三处支持 CSV 下载。
 - 当前默认索引根目录已对齐主线运行文档：未显式设置 `COAST_OUTPUT_ROOT` 时回退到 `/mnt/csip-500/share/fuyijun/coast-runs`。
-- 当前仍未实现的模块包括 `Compare`、`Failures` 和 `Sample Review` 的完整页面与数据链路。
-- 相关验证已覆盖 Web 首页、详情页、索引层和报表校验测试。
+- 当前未覆盖的后续方向包括：`Failures` 单独导出、review list inline actions、JSON 导出、README/本地启动说明收口。
+- 相关验证已覆盖 Web 首页、详情页、失败页、对比页、样例审查、审查列表、索引层、review store 和报表校验测试。

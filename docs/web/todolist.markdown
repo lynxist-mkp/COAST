@@ -4,134 +4,57 @@
 
 ## 维护规则
 
-- 这份文件只记录 `COAST Web` 子项目的实现进度，不记录主实验管线任务。
-- `本次任务` 只放当前仍在推进、仍未闭环或仍需补证据的条目。
-- `已完成` 只放已经落地并可作为稳定基线的条目。
-- 优先级只看 `P0 / P1 / P2`，状态只看 `- [ ]` 和 `- [x]`。
-- 不把 PRD 全文复制到这里；这里只保留可执行事项、现状和结论。
-- 如果某条任务依赖代码、测试或文档证据，必须附上对应路径。
-- 新完成的条目先写结果，再补证据路径，避免只写“done”。
+- 这份文件只记录 `COAST Web` 子项目的实现状态与后续任务。
+- `本次任务` 只放当前尚未闭环的事项。
+- `已完成` 只放已经落地、已验证、可作为基线的事项。
+- 每条完成项都附最小证据路径，避免只写“done”。
 
 ## 当前状态
 
-- 当前 web 子项目已经有可运行的 FastAPI 壳：
-  - `coast web` CLI 已接入 `uvicorn`
-  - `/` 与 `/runs` 路由可访问
-  - 模板、静态样式和基础交互已接通
-- 当前 `Runs` 页面已经切到真实索引数据：
-  - `src/coast/web/indexing.py`
-  - `src/coast/web/viewmodels.py`
-  - `src/coast/web/routes.py`
-- `Run Detail` 只读详情页已经落地：
-  - `src/coast/web/routes.py`
-  - `src/coast/web/templates/runs/detail.html`
-- 当前默认索引根目录已对齐主线文档：
-  - 未显式设置 `COAST_OUTPUT_ROOT` 时回退到 `/mnt/csip-500/share/fuyijun/coast-runs`
-- 当前产品目标与范围已经写入 PRD：
-  - `docs/web_prd.md`
-- 当前自动化已经覆盖 web 壳、真实索引、详情下钻、报表校验和中英切换：
-  - `tests/test_web_app.py`
-  - `tests/test_web_index.py`
-  - `tests/test_reports.py`
+- 当前 Web 已经形成可用闭环：
+  - `Runs -> Run Detail -> Sample Review`
+  - `Failures -> Sample Review`
+  - `Reviews -> Sample Review`
+  - `Compare`
+- 后端当前基线：
+  - `WebRunIndexService` 提供 run/failure/sample snapshot
+  - review data 独立存放在 Web 本地 SQLite
+  - frame 与 mask overlay 通过服务端只读接口提供
+- 当前 Web 首版导出已落地：
+  - `Run Detail` 导出单 run 摘要 CSV
+  - `Compare` 导出多 run 对比矩阵 CSV
+  - `Reviews` 导出当前筛选结果 CSV
 
 ## 本次任务
 
-### P0
-
-- [x] 用真实 run 数据替换 `Runs` 页面假数据
-  - 结果：`Runs` 页已改为读取真实 run 索引，不再依赖 `fake_data.py`。
-  - 证据：
-    - `src/coast/web/indexing.py`
-    - `src/coast/web/viewmodels.py`
-    - `src/coast/web/routes.py`
-    - `tests/test_web_app.py`
-    - `tests/test_web_index.py`
-    - `tests/test_reports.py`
-
-- [x] 给 `Runs` 页补一个可接受的索引层，而不是页面请求时全量扫目录
-  - 结果：实现了 `WebRunIndexService`，按 `output_root` 维度生成本地 JSON 快照缓存，页面请求只读取最近一次完成的快照。
-  - 证据：
-    - `src/coast/web/indexing.py`
-    - `src/coast/web/app.py`
-    - `src/coast/web/routes.py`
-    - `tests/test_web_index.py`
-    - `tests/test_web_app.py`
-
-- [x] 给 Web 默认加上中文显示和中英切换
-  - 结果：默认语言为中文，顶部支持 `zh / en` 切换，并保留会话偏好。
-  - 证据：
-    - `src/coast/web/i18n.py`
-    - `src/coast/web/templates/base.html`
-    - `src/coast/web/static/app.js`
-    - `tests/test_web_app.py`
-
-- [x] 落地 `Run Detail` 页面，而不是只保留禁用导航
-  - 结果：已支持按 `run_path` 下钻到单 run 详情页，展示指标、完成度、缓存、issue、事件摘要、阶段边界和失败摘要。
-  - 证据：
-    - `src/coast/web/routes.py`
-    - `src/coast/web/viewmodels.py`
-    - `src/coast/web/templates/runs/index.html`
-    - `src/coast/web/templates/runs/detail.html`
-    - `tests/test_web_app.py`
-
-- [x] 让 Web 默认索引根目录对齐主线运行文档
-  - 结果：未显式设置 `COAST_OUTPUT_ROOT` 时，Web 默认索引 `/mnt/csip-500/share/fuyijun/coast-runs`，并继续允许环境变量覆盖。
-  - 证据：
-    - `src/coast/web/indexing.py`
-    - `tests/test_web_index.py`
-
 ### P1
 
-- [ ] 落地 `Failures` 页面
-  - 目标：把失败聚合、失败类型、失败样例下钻做成可浏览界面。
-  - 真相源应直接继承：
-    - `analyze_failures`
-    - `FailureRecord`
-  - 相关文件：
-    - `src/coast/reports/failures.py`
-    - `docs/web_prd.md`
+- [ ] 补 `Failures` 独立导出
+  - 目标：为失败页提供筛选后记录导出，而不只停留在页面浏览。
+  - 说明：当前只支持 `Run Detail`、`Compare`、`Reviews` 三类 CSV 导出。
 
-- [ ] 落地 `Compare` 页面
-  - 目标：支持多 run 指标、完成度、缓存和失败结构对比。
-  - 约束：不引入重跑能力，只读。
-  - 相关文档：
-    - `docs/web_prd.md`
+- [ ] 给 `Reviews` 增加 inline quick actions
+  - 目标：在不离开 inbox 的前提下快速改 `queued_for_review`、`bookmarked` 或 `review_status`。
+  - 约束：不能破坏当前 `/sample-review` 作为单样例工作台的主语义。
 
-- [ ] 落地 `Sample Review` 页面
-  - 目标：从 run 或 failure 下钻到样例级工作台，查看产物并写 review 元数据。
-  - 约束：
-    - run artifacts 只读
-    - review data 独立存放，不写回 run 目录
-  - 相关文档：
-    - `docs/web_prd.md`
-
-- [ ] 设计并实现 review data 的独立存储
-  - 目标：支持 `review_status / tags / note / bookmarked / updated_at`
-  - 约束：首版可不先上数据库，但结构不能阻碍后续迁移。
-  - 相关文档：
-    - `docs/web_prd.md`
+- [ ] 补导出格式扩展评估
+  - 目标：判断是否需要在 CSV 之外增加 `JSON` 导出。
+  - 说明：当前 PRD 与实现都固定为 CSV-first。
 
 ### P2
 
-- [ ] 补 web 真实数据流测试
-  - 目标：测试继续向 `Run Detail`、`Compare`、`Failures` 和 `Sample Review` 扩展。
-  - 当前已有覆盖：
-    - `tests/test_web_app.py`
-    - `tests/test_web_index.py`
-    - `tests/test_reports.py`
-  - 缺口：
-    - 路由下钻测试
-    - 失败页和对比页测试
-    - 样例审查页和 review data 测试
-
-- [ ] 补一个稳定的本地启动说明或脚本
-  - 目标：避免再次出现“浏览器一直加载，但端口实际上没在监听”。
-  - 当前事实：
-    - `coast web --host 127.0.0.1 --port 61946` 可拉起服务
-    - 默认 CLI 端口仍是 `8123`
+- [ ] README / 本地启动说明收口
+  - 目标：把 Web 当前页面、导出能力和推荐启动方式同步到项目主文档。
   - 相关文件：
-    - `src/coast/cli/__init__.py`
     - `README.md`
+    - `docs/setup.md`
+
+- [ ] 继续补真实数据流回归测试
+  - 目标：在现有页面和导出覆盖基础上继续扩大边界条件测试。
+  - 候选方向：
+    - 更复杂的 compare warning 组合
+    - 更复杂的 review filter / tag 组合
+    - 缺失产物下的 sample preview 边界
 
 ## 已完成
 
@@ -143,23 +66,8 @@
     - `src/coast/cli/__init__.py`
     - `tests/test_web_app.py`
 
-- [x] 搭起 `Runs` 首页基础壳
-  - 结果：首页、过滤区、状态区、选中 run 摘要面板、基础导航均已可渲染。
-  - 证据：
-    - `src/coast/web/routes.py`
-    - `src/coast/web/templates/base.html`
-    - `src/coast/web/templates/runs/index.html`
-    - `src/coast/web/templates/partials/filter_controls.html`
-    - `src/coast/web/templates/partials/state_panel.html`
-
-- [x] 接通基础静态资源与前端交互
-  - 结果：样式和“选中 run”面板联动已经可用。
-  - 证据：
-    - `src/coast/web/static/theme.css`
-    - `src/coast/web/static/app.js`
-
-- [x] 完成 `Runs` 页面真实索引接入
-  - 结果：`Runs` 页从假数据切换为真实 run 索引，且保留筛选、空态、无结果态。
+- [x] 搭起 `Runs` 首页基础壳并接入真实索引
+  - 结果：`Runs` 页已读取真实 run 索引，不再依赖假数据。
   - 证据：
     - `src/coast/web/indexing.py`
     - `src/coast/web/routes.py`
@@ -168,46 +76,82 @@
     - `tests/test_web_index.py`
 
 - [x] 默认中文和中英切换
-  - 结果：Web 默认中文显示，支持 `zh/en` 切换，并在页面和前端交互中保留语言状态。
+  - 结果：Web 默认中文显示，支持 `zh/en` 切换。
   - 证据：
     - `src/coast/web/i18n.py`
     - `src/coast/web/templates/base.html`
-    - `src/coast/web/templates/runs/index.html`
-    - `src/coast/web/templates/partials/filter_controls.html`
-    - `src/coast/web/templates/partials/state_panel.html`
-    - `src/coast/web/static/app.js`
     - `tests/test_web_app.py`
 
 - [x] 完成 `Run Detail` 只读下钻页
-  - 结果：支持从 `Runs` 列表进入详情页，按 `run_path` 展示 run 概览、事件摘要、阶段边界和失败摘要。
+  - 结果：支持按 `run_path` 查看单 run 概览、事件摘要、阶段边界和失败摘要。
   - 证据：
     - `src/coast/web/routes.py`
-    - `src/coast/web/viewmodels.py`
     - `src/coast/web/templates/runs/detail.html`
     - `tests/test_web_app.py`
 
 - [x] 默认索引根目录与主线文档对齐
-  - 结果：Web 在未配置 `COAST_OUTPUT_ROOT` 时默认索引主线输出目录 `coast-runs`。
+  - 结果：未显式设置 `COAST_OUTPUT_ROOT` 时默认索引 `coast-runs`。
   - 证据：
     - `src/coast/web/indexing.py`
     - `tests/test_web_index.py`
 
-- [x] 写出 COAST Web v1 PRD
-  - 结果：产品目标、范围、五个顶层视图、状态模型和性能约束已成文。
+- [x] 写出并同步 COAST Web PRD
+  - 结果：产品目标、顶层视图、状态模型与当前实现基线已成文。
   - 证据：
-    - `docs/web_prd.md`
+    - `docs/web/web_prd.md`
 
-## 阻塞与注意事项
+### P1
 
-- 当前最大的结构性缺口已经转移到 `Compare`、`Failures` 和 `Sample Review`。
-- `Runs` 页现在是可用基线，但不代表产品闭环已经完成。
-- 后续页面必须复用现有 COAST report / validation 逻辑，不能在 web 层重新发明一套 run 状态语义。
-- `Sample Review` 相关实现必须坚持：
-  - run 产物只读
-  - review 数据单独存放
+- [x] 落地 `Failures` 页面
+  - 结果：已支持全局失败记录浏览、筛选、聚合和样例下钻。
+  - 证据：
+    - `src/coast/web/indexing.py`
+    - `src/coast/web/routes.py`
+    - `src/coast/web/templates/failures/index.html`
+    - `tests/test_web_app.py`
+    - `tests/test_web_index.py`
 
-## 下一次进入这个项目时先做什么
+- [x] 落地 `Compare` 页面
+  - 结果：已支持多 run 指标、完成度、缓存和失败结构对比。
+  - 证据：
+    - `src/coast/web/routes.py`
+    - `src/coast/web/viewmodels.py`
+    - `src/coast/web/templates/compare/index.html`
+    - `tests/test_web_app.py`
 
-1. 先读 `docs/web_prd.md`，确认范围没有漂移。
-2. 再看 `src/coast/web/routes.py`、`src/coast/web/viewmodels.py` 和 `src/coast/reports/failures.py`，因为下一步主要是对比页和失败页的数据链路。
-3. 优先补 `Failures` 或 `Compare` 的真实路由与模板，再继续做 `Sample Review`。
+- [x] 落地 `Sample Review` 页面
+  - 结果：已支持样例元信息、Stage1 摘要、整段 frame 浏览、mask overlay、日志上下文和 review form。
+  - 证据：
+    - `src/coast/web/routes.py`
+    - `src/coast/web/sample_review.py`
+    - `src/coast/web/templates/sample_review/index.html`
+    - `tests/test_web_app.py`
+
+- [x] 设计并实现 review data 的独立存储
+  - 结果：review data 已落地到 Web 本地 SQLite，不写回 run 目录。
+  - 证据：
+    - `src/coast/web/review_store.py`
+    - `tests/test_web_review_store.py`
+
+- [x] 落地 `Review Inbox / Reviews` 全局列表页
+  - 结果：已支持覆盖所有已索引样例的 queue-first 列表、筛选和分页。
+  - 证据：
+    - `src/coast/web/indexing.py`
+    - `src/coast/web/routes.py`
+    - `src/coast/web/templates/reviews/index.html`
+    - `tests/test_web_app.py`
+    - `tests/test_web_index.py`
+
+- [x] 落地 Web 首版 CSV 导出
+  - 结果：`Run Detail`、`Compare`、`Reviews` 已支持 CSV 下载，统一只读，不导出二进制产物。
+  - 证据：
+    - `src/coast/web/exporters.py`
+    - `src/coast/web/routes.py`
+    - `src/coast/web/templates/base.html`
+    - `tests/test_web_app.py`
+
+## 注意事项
+
+- Web 必须继续复用现有 COAST reports / validation 逻辑，不能在页面层发明第二套状态或失败语义。
+- run artifacts 仍然只读；可写面只限 review data。
+- 当前导出固定为 CSV-first；如果后续补 JSON，应当作为新需求明确进入 PRD 和测试。
