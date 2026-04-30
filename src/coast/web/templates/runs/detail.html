@@ -246,6 +246,9 @@
                   <strong>{{ item.sample_key }}</strong>
                   <span>{{ item.stage }} · {{ item.failure_kind }}</span>
                   <small>{{ ui.detail.reason }}: {{ item.reason }}{% if item.error_type %} · {{ ui.detail.error_type }}: {{ item.error_type }}{% endif %}{% if item.error_message %} · {{ ui.detail.error_message }}: {{ item.error_message }}{% endif %}</small>
+                  {% if item.sample_review_href %}
+                    <a class="inline-link" href="{{ item.sample_review_href }}">{{ ui.failures_page.open_sample_review }}</a>
+                  {% endif %}
                 </li>
               {% endfor %}
             </ul>

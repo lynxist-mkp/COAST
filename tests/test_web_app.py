@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from coast.cli import build_parser, cmd_web
 from coast.web.app import create_app
@@ -18,13 +20,13 @@ def _write_metrics_jsonl(run_dir: Path, metrics: dict[str, dict[str, float]]) ->
             json.dumps(
                 {
                     "sample_key": key,
-                    "dataset": "mevis",
-                    "video": key.split("/")[1] if "/" in key else "vid",
-                    "exp_id": key.split("/")[-1],
+                    "dataset": metric.get("dataset", "mevis"),
+                    "video": metric.get("video", key.split("/")[1] if "/" in key else "vid"),
+                    "exp_id": metric.get("exp_id", key.split("/")[-1]),
                     "J": metric["J"],
                     "F": metric["F"],
                     "J&F": metric["J&F"],
-                    "mask_path": f"artifacts/{key.replace('/', '_')}.npy",
+                    "mask_path": metric.get("mask_path", f"artifacts/{key.replace('/', '_')}.npy"),
                 },
                 ensure_ascii=False,
             )
@@ -58,6 +60,65 @@ def _write_summary(run_dir: Path, summary: dict[str, object]) -> None:
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
 
 
+def _write_samples_csv(run_dir: Path, rows: list[dict[str, str]]) -> None:
+    lines = ["key,dataset,video,exp_id,frame_dir,sentence"]
+    for row in rows:
+        lines.append(
+            ",".join(
+                [
+                    row["key"],
+                    row["dataset"],
+                    row["video"],
+                    row["exp_id"],
+                    row["frame_dir"],
+                    json.dumps(row["sentence"], ensure_ascii=False),
+                ]
+            )
+        )
+    (run_dir / "samples.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_stage1_artifact(
+    run_dir: Path,
+    *,
+    sample_key: str,
+    clauses: list[str],
+    frame_indices: list[int],
+    selected_clip_indices: list[int],
+    candidate_windows: list[list[int]],
+) -> None:
+    artifact_path = run_dir / "artifacts" / "stage1" / f"{sample_key.replace('/', '__')}.json"
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_text(
+        json.dumps(
+            {
+                "sample_key": sample_key,
+                "clauses": clauses,
+                "frame_indices": frame_indices,
+                "selected_clip_indices": selected_clip_indices,
+                "candidate_windows": candidate_windows,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+
+def _write_frame_sequence(frame_dir: Path, *, frame_count: int) -> None:
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(frame_count):
+        Image.new("RGB", (6, 4), color=(40 + idx * 10, 60, 80 + idx * 5)).save(frame_dir / f"{idx:05d}.jpg")
+
+
+def _write_mask_artifact(run_dir: Path, *, mask_path: str, frame_count: int) -> None:
+    artifact_path = run_dir / mask_path
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    masks = np.zeros((frame_count, 4, 6), dtype=np.uint8)
+    for idx in range(frame_count):
+        masks[idx, 1:3, min(idx, 4) : min(idx, 4) + 2] = 1
+    np.save(artifact_path, masks)
+
+
 def _build_run(
     run_dir: Path,
     *,
@@ -66,6 +127,7 @@ def _build_run(
     metrics: dict[str, dict[str, float]],
     skips: dict[str, str] | None = None,
     log_entries: list[dict[str, object]] | None = None,
+    samples: list[dict[str, str]] | None = None,
 ) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     _write_state(run_dir, selected=selected, metrics=metrics, skips=skips)
@@ -73,6 +135,8 @@ def _build_run(
         _write_metrics_jsonl(run_dir, metrics)
     if log_entries:
         _write_run_log(run_dir, log_entries)
+    if samples:
+        _write_samples_csv(run_dir, samples)
     _write_summary(run_dir, summary)
 
 
@@ -80,6 +144,8 @@ def _build_sample_app(tmp_path: Path, *, with_runs: bool = True):
     output_root = tmp_path / "runs"
     cache_root = tmp_path / "cache"
     if with_runs:
+        frame_root = tmp_path / "frames" / "mevis" / "vid1"
+        _write_frame_sequence(frame_root, frame_count=4)
         _build_run(
             output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
             summary={
@@ -103,8 +169,18 @@ def _build_sample_app(tmp_path: Path, *, with_runs: bool = True):
             },
             selected=["mevis/vid1/0", "mevis/vid1/1"],
             metrics={
-                "mevis/vid1/0": {"J": 0.2, "F": 0.4, "J&F": 0.3},
-                "mevis/vid1/1": {"J": 0.4, "F": 0.6, "J&F": 0.5},
+                "mevis/vid1/0": {
+                    "J": 0.2,
+                    "F": 0.4,
+                    "J&F": 0.3,
+                    "mask_path": "artifacts/stage2/mevis__vid1__0/full_masks.npy",
+                },
+                "mevis/vid1/1": {
+                    "J": 0.4,
+                    "F": 0.6,
+                    "J&F": 0.5,
+                    "mask_path": "artifacts/stage2/mevis__vid1__1/full_masks.npy",
+                },
             },
             log_entries=[
                 {"ts": "2026-04-29T06:00:00+00:00", "event": "run_start", "stage": "stage2"},
@@ -113,6 +189,50 @@ def _build_sample_app(tmp_path: Path, *, with_runs: bool = True):
                 {"ts": "2026-04-29T06:00:03+00:00", "event": "sample_completed", "stage": "stage2", "key": "mevis/vid1/1"},
                 {"ts": "2026-04-29T06:00:04+00:00", "event": "stage_end", "stage": "stage2", "completed": 2, "failed": 0, "missing_gt": 0},
             ],
+            samples=[
+                {
+                    "key": "mevis/vid1/0",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "0",
+                    "frame_dir": str(frame_root),
+                    "sentence": "person near the bench",
+                },
+                {
+                    "key": "mevis/vid1/1",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "1",
+                    "frame_dir": str(frame_root),
+                    "sentence": "dog beside the bench",
+                },
+            ],
+        )
+        _write_stage1_artifact(
+            output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+            sample_key="mevis/vid1/0",
+            clauses=["person", "near the bench"],
+            frame_indices=[0, 1, 2, 3],
+            selected_clip_indices=[1, 2],
+            candidate_windows=[[0, 1], [2, 3]],
+        )
+        _write_stage1_artifact(
+            output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+            sample_key="mevis/vid1/1",
+            clauses=["dog", "beside the bench"],
+            frame_indices=[0, 1, 2, 3],
+            selected_clip_indices=[0, 3],
+            candidate_windows=[[0, 1, 2], [1, 2, 3]],
+        )
+        _write_mask_artifact(
+            output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+            mask_path="artifacts/stage2/mevis__vid1__0/full_masks.npy",
+            frame_count=4,
+        )
+        _write_mask_artifact(
+            output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+            mask_path="artifacts/stage2/mevis__vid1__1/full_masks.npy",
+            frame_count=4,
         )
         _build_run(
             output_root / "paper/mevis_v1_main" / "stage2_live_0429",
@@ -294,6 +414,7 @@ def test_run_detail_renders_summary_and_failure_sections(tmp_path: Path) -> None
     assert "mask invalid" in response.text
     assert "返回运行列表" in response.text
     assert "/failures?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;lang=zh" in response.text
+    assert "/sample-review?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;sample_key=mevis%2Fvid1%2F2&amp;lang=zh" in response.text
 
 
 def test_run_detail_can_render_english_locale(tmp_path: Path) -> None:
@@ -333,6 +454,8 @@ def test_failures_page_renders_global_summary_and_records(tmp_path: Path) -> Non
     assert "ValueError" in response.text
     assert "mask invalid" in response.text
     assert "查看运行详情" in response.text
+    assert "打开样例审查" in response.text
+    assert "/sample-review?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;sample_key=mevis%2Fvid1%2F2&amp;lang=zh" in response.text
 
 
 def test_failures_page_can_render_english_locale(tmp_path: Path) -> None:
@@ -494,6 +617,117 @@ def test_compare_page_warns_when_selected_runs_are_not_directly_comparable(tmp_p
 
     assert response.status_code == 200
     assert "这些运行的 stage、backend 或 scoring mode 不一致，仅供参考比较。" in response.text
+
+
+def test_sample_review_prompts_for_selection_by_default(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/sample-review")
+
+    assert response.status_code == 200
+    assert "样例审查" in response.text
+    assert "选择一个运行和样例以开始审查。" in response.text
+
+
+def test_sample_review_can_render_english_locale(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/sample-review?lang=en")
+
+    assert response.status_code == 200
+    assert "Sample Review" in response.text
+    assert "Select a run and sample to start reviewing." in response.text
+
+
+def test_sample_review_renders_sample_metadata_metrics_and_review_form(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/sample-review?run_path=paper/mevis_v1_main/stage2_eval_0428&sample_key=mevis/vid1/0&frame=2")
+
+    assert response.status_code == 200
+    assert "person near the bench" in response.text
+    assert "候选窗口" in response.text
+    assert "selected_clip_indices" in response.text
+    assert "review_status" in response.text
+    assert "queued_for_review" in response.text
+    assert "00002" in response.text
+
+
+def test_sample_review_supports_previous_and_next_navigation(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/sample-review?run_path=paper/mevis_v1_main/stage2_eval_0428&sample_key=mevis/vid1/1")
+
+    assert response.status_code == 200
+    assert "/sample-review?run_path=paper%2Fmevis_v1_main%2Fstage2_eval_0428&amp;sample_key=mevis%2Fvid1%2F0&amp;lang=zh" in response.text
+    assert "上一个样例" in response.text
+    assert "下一个样例" not in response.text
+
+
+def test_sample_review_preview_endpoints_return_images(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    frame_response = client.get(
+        "/sample-review/frame?run_path=paper/mevis_v1_main/stage2_eval_0428&sample_key=mevis/vid1/0&frame=1"
+    )
+    overlay_response = client.get(
+        "/sample-review/mask-overlay?run_path=paper/mevis_v1_main/stage2_eval_0428&sample_key=mevis/vid1/0&frame=1"
+    )
+
+    assert frame_response.status_code == 200
+    assert frame_response.headers["content-type"] == "image/jpeg"
+    assert overlay_response.status_code == 200
+    assert overlay_response.headers["content-type"] == "image/png"
+
+
+def test_sample_review_preview_endpoint_rejects_out_of_range_frame(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get(
+        "/sample-review/mask-overlay?run_path=paper/mevis_v1_main/stage2_eval_0428&sample_key=mevis/vid1/0&frame=9"
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"]
+
+
+def test_sample_review_returns_404_for_unknown_sample(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/sample-review?run_path=paper/mevis_v1_main/stage2_eval_0428&sample_key=mevis/vid1/404")
+
+    assert response.status_code == 404
+
+
+def test_sample_review_can_persist_review_data(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.post(
+        "/sample-review/review",
+        data={
+            "run_path": "paper/mevis_v1_main/stage2_eval_0428",
+            "sample_key": "mevis/vid1/0",
+            "lang": "zh",
+            "review_status": "已审查",
+            "tags": "mask,good",
+            "note": "looks stable",
+            "bookmarked": "on",
+            "queued_for_review": "on",
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert "looks stable" in response.text
+    assert 'option value="已审查" selected' in response.text
 
 
 def test_cli_parser_accepts_web_subcommand() -> None:

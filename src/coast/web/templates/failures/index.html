@@ -144,7 +144,12 @@
                     <td>{{ record.error_type or "—" }}</td>
                     <td>{{ record.error_message or "—" }}</td>
                     <td>{{ record.source or "—" }}</td>
-                    <td><a class="inline-link" href="{{ record.run_detail_href }}">{{ ui.failures_page.view_run_detail }}</a></td>
+                    <td>
+                      <div class="metric-stack">
+                        <a class="inline-link" href="{{ record.run_detail_href }}">{{ ui.failures_page.view_run_detail }}</a>
+                        <a class="inline-link" href="{{ record.sample_review_href }}">{{ ui.failures_page.open_sample_review }}</a>
+                      </div>
+                    </td>
                   </tr>
                 {% endfor %}
               </tbody>

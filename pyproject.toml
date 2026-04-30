@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=1.26",
     "numba>=0.61,<1",
     "packaging>=24",
+    "python-multipart>=0.0.9",
     "pyyaml>=6.0.2",
     "pycocotools>=2.0.8",
     "uvicorn>=0.32,<1",
@@ -54,6 +55,7 @@ include = ["coast", "coast.*", "third_parts", "third_parts.*"]
     "web/templates/failures/*.html",
     "web/templates/partials/*.html",
     "web/templates/runs/*.html",
+    "web/templates/sample_review/*.html",
 ]
 
 [dependency-groups]

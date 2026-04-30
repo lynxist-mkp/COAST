@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .indexing import WebRunIndexService
+from .review_store import SQLiteReviewStore
 from .routes import router
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -43,8 +44,11 @@ def create_app(
         cache_root=cache_root,
         refresh_interval_seconds=refresh_interval_seconds,
     )
+    cache_path = Path(cache_root).expanduser() if cache_root else service.cache_root
+    review_store = SQLiteReviewStore(cache_path / "app-data" / "reviews.sqlite3")
     app = FastAPI(title="COAST Web", version="0.1.0", lifespan=_build_lifespan(service))
     app.state.web_index_service = service
+    app.state.review_store = review_store
     app.state.templates = Jinja2Templates(directory=str(PACKAGE_ROOT / "templates"))
     app.mount("/static", StaticFiles(directory=str(PACKAGE_ROOT / "static")), name="static")
     app.include_router(router)

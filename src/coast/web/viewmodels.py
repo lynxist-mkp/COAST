@@ -171,6 +171,7 @@ class FailureRecordView:
     error_message: str = ""
     source: str = ""
     run_detail_href: str = ""
+    sample_review_href: str = ""
 
 
 @dataclass(frozen=True)
@@ -239,6 +240,61 @@ class ComparePageContext:
     last_indexed_at: str
     export_label: str
     locale: str
+
+
+@dataclass(frozen=True)
+class SampleReviewFilterState:
+    run_path: str = ""
+    sample_key: str = ""
+    frame: int = 0
+
+
+@dataclass(frozen=True)
+class SampleReviewPreview:
+    current_frame: int
+    frame_count: int
+    frame_name: str
+    frame_href: str = ""
+    overlay_href: str = ""
+    previous_frame_href: str = ""
+    next_frame_href: str = ""
+
+
+@dataclass(frozen=True)
+class SampleReviewPageContext:
+    page_title: str
+    nav_items: list[NavItem]
+    filters: SampleReviewFilterState
+    run_options: list[FailureRunOption]
+    sample_options: list[FailureRunOption]
+    page_state: PageState
+    last_indexed_at: str
+    export_label: str
+    locale: str
+    run: RunSummaryView | None = None
+    dataset: str = ""
+    video: str = ""
+    exp_id: str = ""
+    sentence: str = ""
+    sample_key: str = ""
+    metrics_rows: list[CountView] = field(default_factory=list)
+    stage1_clauses: list[str] = field(default_factory=list)
+    stage1_frame_indices: list[int] = field(default_factory=list)
+    stage1_selected_clip_indices: list[int] = field(default_factory=list)
+    stage1_candidate_windows: list[str] = field(default_factory=list)
+    preview: SampleReviewPreview | None = None
+    log_entries: list[str] = field(default_factory=list)
+    failure_records: list[FailureRecordView] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    previous_sample_href: str = ""
+    next_sample_href: str = ""
+    review_status: str = ""
+    review_status_options: list[str] = field(default_factory=list)
+    tags_text: str = ""
+    note: str = ""
+    bookmarked: bool = False
+    queued_for_review: bool = False
+    review_updated_at: str = ""
 
 
 def _matches_time_range(run: RunSummaryView, time_range: str) -> bool:
@@ -318,9 +374,11 @@ def _boundary_views(entries: list[dict[str, object]], *, locale: str) -> list[St
     return views
 
 
-def _failure_record_views(records: list[dict[str, object]], *, locale: str) -> list[FailureRecordView]:
+def _failure_record_views(records: list[dict[str, object]], *, locale: str, run_path: str = "") -> list[FailureRecordView]:
     views: list[FailureRecordView] = []
     for record in records:
+        normalized_run_path = quote(run_path, safe="")
+        normalized_sample_key = quote(str(record.get("sample_key") or ""), safe="")
         views.append(
             FailureRecordView(
                 run_path="",
@@ -335,6 +393,11 @@ def _failure_record_views(records: list[dict[str, object]], *, locale: str) -> l
                 error_type=str(record.get("error_type") or ""),
                 error_message=str(record.get("error_message") or ""),
                 source=str(record.get("source") or ""),
+                sample_review_href=(
+                    f"/sample-review?run_path={normalized_run_path}&sample_key={normalized_sample_key}&lang={locale}"
+                    if run_path and record.get("sample_key")
+                    else ""
+                ),
             )
         )
     return views
@@ -359,6 +422,10 @@ def _localized_failure_index_views(records: list[FailureIndexRecord], *, locale:
                 error_message=record.error_message,
                 source=record.source,
                 run_detail_href=f"/runs/{record.run_path}?lang={normalized_locale}",
+                sample_review_href=(
+                    f"/sample-review?run_path={quote(record.run_path, safe='')}&sample_key={quote(record.sample_key, safe='')}"
+                    f"&lang={normalized_locale}"
+                ),
             )
         )
     return views
@@ -394,7 +461,7 @@ def build_run_detail_page_context(
             label=ui["nav"]["failures"],
             href=f"/failures?run_path={quote(run.run_path, safe='')}&lang={normalized_locale}",
         ),
-        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?run_path={quote(run.run_path, safe='')}&lang={normalized_locale}"),
     ]
     log = dict(report.get("log") or {})
     event_counts = _count_views(
@@ -430,7 +497,11 @@ def build_run_detail_page_context(
             locale=normalized_locale,
             translate_label=lambda key, _locale: key,
         ),
-        failure_records=_failure_record_views(list(failure_report.get("records") or [])[:5], locale=normalized_locale),
+        failure_records=_failure_record_views(
+            list(failure_report.get("records") or [])[:5],
+            locale=normalized_locale,
+            run_path=run.run_path,
+        ),
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
         locale=normalized_locale,
@@ -467,7 +538,7 @@ def build_runs_page_context(
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
-        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
     if filters.scenario == "empty":
@@ -534,7 +605,7 @@ def build_failures_page_context(
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}", active=True),
-        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
     source_failures = sorted(
@@ -618,7 +689,7 @@ def build_compare_page_context(
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}", active=True),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
-        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
     if not source_runs:
@@ -698,4 +769,105 @@ def build_compare_page_context(
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
         locale=normalized_locale,
+    )
+
+
+def build_sample_review_page_context(
+    *,
+    runs: list[RunSummaryView] | None = None,
+    last_indexed_at: str = "No index available yet",
+    locale: str = "zh",
+    run_path: str = "",
+    sample_key: str = "",
+    frame: int = 0,
+    sample_options: list[FailureRunOption] | None = None,
+    run: RunSummaryView | None = None,
+    dataset: str = "",
+    video: str = "",
+    exp_id: str = "",
+    sentence: str = "",
+    metrics_rows: list[CountView] | None = None,
+    stage1_clauses: list[str] | None = None,
+    stage1_frame_indices: list[int] | None = None,
+    stage1_selected_clip_indices: list[int] | None = None,
+    stage1_candidate_windows: list[str] | None = None,
+    preview: SampleReviewPreview | None = None,
+    log_entries: list[str] | None = None,
+    failure_records: list[FailureRecordView] | None = None,
+    warnings: list[str] | None = None,
+    previous_sample_href: str = "",
+    next_sample_href: str = "",
+    review_status: str = "",
+    review_status_options: list[str] | None = None,
+    tags_text: str = "",
+    note: str = "",
+    bookmarked: bool = False,
+    queued_for_review: bool = False,
+    review_updated_at: str = "",
+) -> SampleReviewPageContext:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    run_options = [
+        FailureRunOption(value=item.run_path, label=f"{item.experiment} / {item.run_id}")
+        for item in sorted(list(runs or []), key=lambda value: (value.experiment, value.run_id))
+    ]
+    nav_items = [
+        NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
+        NavItem(
+            label=ui["nav"]["run_detail"],
+            href=(f"/runs/{run_path}?lang={normalized_locale}" if run_path else "#"),
+            disabled=not run_path,
+        ),
+        NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
+        NavItem(
+            label=ui["nav"]["failures"],
+            href=(f"/failures?run_path={quote(run_path, safe='')}&lang={normalized_locale}" if run_path else f"/failures?lang={normalized_locale}"),
+        ),
+        NavItem(
+            label=ui["nav"]["sample_review"],
+            href=(
+                f"/sample-review?run_path={quote(run_path, safe='')}&sample_key={quote(sample_key, safe='')}&lang={normalized_locale}"
+                if run_path and sample_key
+                else f"/sample-review?run_path={quote(run_path, safe='')}&lang={normalized_locale}" if run_path else f"/sample-review?lang={normalized_locale}"
+            ),
+            active=True,
+        ),
+    ]
+    page_state: PageState = "default"
+    if not run_path or not sample_key:
+        page_state = "selection_required"
+    return SampleReviewPageContext(
+        page_title=ui["sample_review_page"]["page_title"],
+        nav_items=nav_items,
+        filters=SampleReviewFilterState(run_path=run_path, sample_key=sample_key, frame=frame),
+        run_options=run_options,
+        sample_options=list(sample_options or []),
+        page_state=page_state,
+        last_indexed_at=last_indexed_at,
+        export_label=ui["topbar"]["export_summary"],
+        locale=normalized_locale,
+        run=run,
+        dataset=dataset,
+        video=video,
+        exp_id=exp_id,
+        sentence=sentence,
+        sample_key=sample_key,
+        metrics_rows=list(metrics_rows or []),
+        stage1_clauses=list(stage1_clauses or []),
+        stage1_frame_indices=list(stage1_frame_indices or []),
+        stage1_selected_clip_indices=list(stage1_selected_clip_indices or []),
+        stage1_candidate_windows=list(stage1_candidate_windows or []),
+        preview=preview,
+        log_entries=list(log_entries or []),
+        failure_records=list(failure_records or []),
+        warnings=list(warnings or []),
+        previous_sample_href=previous_sample_href,
+        next_sample_href=next_sample_href,
+        review_status=review_status,
+        review_status_options=list(review_status_options or []),
+        tags_text=tags_text,
+        note=note,
+        bookmarked=bookmarked,
+        queued_for_review=queued_for_review,
+        review_updated_at=review_updated_at,
     )
