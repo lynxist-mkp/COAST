@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from coast.reports.failures import collect_failure_records
 from coast.reports.run_validation import load_run_bundle, validate_run_bundle
 
-from .exporters import build_compare_csv, build_reviews_csv, build_run_summary_csv
+from .exporters import build_compare_csv, build_failures_csv, build_reviews_csv, build_run_summary_csv
 from .i18n import get_ui_text, normalize_locale
 from .review_store import REVIEW_STATUS_OPTIONS
 from .sample_review import load_sample_review_data, render_mask_overlay, resolve_frame_path, sample_options
@@ -26,6 +26,7 @@ from .viewmodels import (
     build_failures_page_context,
     build_review_sample_views,
     build_reviews_page_context,
+    filter_failure_index_records,
     filter_review_sample_views,
     build_run_detail_page_context,
     build_runs_page_context,
@@ -210,6 +211,42 @@ async def failures_index(
             "ui": ui,
             "locale": locale,
         },
+    )
+
+
+@router.get("/failures/export")
+async def failures_export(
+    request: Request,
+    run_path: str = "",
+    stage: str = "",
+    failure_kind: str = "",
+    reason: str = "",
+    error_type: str = "",
+    format: str = "csv",
+    lang: str = "",
+) -> Response:
+    _require_csv_format(format)
+    locale = _current_locale(request, lang)
+    service = getattr(request.app.state, "web_index_service", None)
+    snapshot = service.current_snapshot() if service is not None else None
+    page_context = build_failures_page_context(
+        runs=snapshot.runs if snapshot is not None else [],
+        failures=snapshot.failures if snapshot is not None else [],
+        last_indexed_at=snapshot.display_label(locale) if snapshot is not None else "",
+        locale=locale,
+        run_path=run_path,
+        stage=stage,
+        failure_kind=failure_kind,
+        reason=reason,
+        error_type=error_type,
+    )
+    records = filter_failure_index_records(
+        failures=snapshot.failures if snapshot is not None else [],
+        filters=page_context.filters,
+    )
+    return _csv_download_response(
+        content=build_failures_csv(records),
+        filename="failures.csv",
     )
 
 

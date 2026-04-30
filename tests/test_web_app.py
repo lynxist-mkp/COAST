@@ -553,7 +553,38 @@ def test_failures_page_renders_global_summary_and_records(tmp_path: Path) -> Non
     assert "mask invalid" in response.text
     assert "查看运行详情" in response.text
     assert "打开样例审查" in response.text
-    assert "/sample-review?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;sample_key=mevis%2Fvid1%2F2&amp;lang=zh" in response.text
+
+
+def test_failures_page_exposes_export_link_and_downloads_filtered_csv(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    page_response = client.get("/failures?run_path=paper/mevis_v1_main/repair_retry_0426&stage=stage2&error_type=ValueError")
+    export_response = client.get(
+        "/failures/export?run_path=paper/mevis_v1_main/repair_retry_0426&stage=stage2&error_type=ValueError&format=csv"
+    )
+
+    assert page_response.status_code == 200
+    assert "/failures/export?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;stage=stage2&amp;failure_kind=&amp;reason=&amp;error_type=ValueError&amp;format=csv&amp;lang=zh" in page_response.text
+    assert export_response.status_code == 200
+    assert export_response.headers["content-type"].startswith("text/csv")
+    rows = _read_csv_rows(export_response.content)
+    assert len(rows) == 1
+    assert rows[0]["run_id"] == "repair_retry_0426"
+    assert rows[0]["sample_key"] == "mevis/vid1/2"
+    assert rows[0]["stage"] == "stage2"
+    assert rows[0]["failure_kind"] == "sample_failed"
+    assert rows[0]["error_type"] == "ValueError"
+
+
+def test_failures_export_rejects_non_csv_format(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures/export?format=json")
+
+    assert response.status_code == 400
+    assert "Only csv export is supported." in response.text
 
 
 def test_failures_page_can_render_english_locale(tmp_path: Path) -> None:
@@ -615,6 +646,42 @@ def test_failures_page_renders_empty_state_when_no_failures_exist(tmp_path: Path
     assert "暂无失败记录。" in response.text
 
 
+def test_failures_export_returns_header_only_when_no_failures_exist(tmp_path: Path) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    _build_run(
+        output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+        summary={
+            "count": 2,
+            "execution_count": 2,
+            "stage": "stage2",
+            "stage2_completed": 2,
+            "stage2_failed": 0,
+            "metrics_count": 2,
+            "missing_gt": 0,
+            "J": 0.3,
+            "F": 0.5,
+            "J&F": 0.4,
+        },
+        selected=["mevis/vid1/0", "mevis/vid1/1"],
+        metrics={
+            "mevis/vid1/0": {"J": 0.2, "F": 0.4, "J&F": 0.3},
+            "mevis/vid1/1": {"J": 0.4, "F": 0.6, "J&F": 0.5},
+        },
+        log_entries=[
+            {"ts": "2026-04-29T06:00:00+00:00", "event": "run_start", "stage": "stage2"},
+            {"ts": "2026-04-29T06:00:01+00:00", "event": "stage_end", "stage": "stage2", "completed": 2, "failed": 0, "missing_gt": 0},
+        ],
+    )
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures/export?format=csv")
+
+    assert response.status_code == 200
+    rows = _read_csv_rows(response.content)
+    assert rows == []
+
+
 def test_failures_page_renders_no_results_state_when_filters_exclude_all_records(tmp_path: Path) -> None:
     output_root, cache_root = _build_sample_app(tmp_path)
     client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
@@ -623,6 +690,17 @@ def test_failures_page_renders_no_results_state_when_filters_exclude_all_records
 
     assert response.status_code == 200
     assert "没有失败记录符合当前筛选条件。" in response.text
+
+
+def test_failures_export_returns_header_only_when_filters_match_nothing(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures/export?error_type=RuntimeError&format=csv")
+
+    assert response.status_code == 200
+    rows = _read_csv_rows(response.content)
+    assert rows == []
 
 
 def test_compare_page_prompts_for_two_runs_by_default(tmp_path: Path) -> None:

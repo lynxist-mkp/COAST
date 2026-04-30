@@ -129,8 +129,44 @@ def build_reviews_csv(records: list[ReviewSampleView]) -> bytes:
     return encode_csv_bytes(headers, rows)
 
 
+def build_failures_csv(records: list[FailureIndexRecord]) -> bytes:
+    headers = [
+        "run_path",
+        "experiment",
+        "run_id",
+        "run_dir",
+        "updated_at",
+        "sample_key",
+        "stage",
+        "failure_kind",
+        "reason",
+        "error_type",
+        "error_message",
+        "source",
+    ]
+    rows = [
+        {
+            "run_path": record.run_path,
+            "experiment": record.experiment,
+            "run_id": record.run_id,
+            "run_dir": record.run_dir,
+            "updated_at": record.updated_at,
+            "sample_key": record.sample_key,
+            "stage": record.stage,
+            "failure_kind": record.failure_kind,
+            "reason": record.reason,
+            "error_type": record.error_type,
+            "error_message": record.error_message,
+            "source": record.source,
+        }
+        for record in records
+    ]
+    return encode_csv_bytes(headers, rows)
+
+
 __all__ = [
     "build_compare_csv",
+    "build_failures_csv",
     "build_reviews_csv",
     "build_run_summary_csv",
     "encode_csv_bytes",

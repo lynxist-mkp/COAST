@@ -434,8 +434,7 @@ ReviewStatus 只属于 Web 的 review data，不属于 run 执行真相。
 首版导出约束固定为：
 
 - 仅支持 `CSV`
-- 导出对象仅包括 `Run Detail` 的 run 摘要、`Compare` 的对比矩阵和 `Reviews` 的审查记录
-- 不支持 `Failures` 单独导出
+- 导出对象包括 `Run Detail` 的 run 摘要、`Compare` 的对比矩阵、`Reviews` 的审查记录，以及 `Failures` 的 records CSV
 - 不支持样例二进制产物导出
 - 不支持 `JSON` 或前端异步导出
 
@@ -569,7 +568,7 @@ Web 不应重复实现底层验收逻辑，而应直接建立在现有报表逻�
 - `Reviews` 全局审查列表已落地，覆盖所有已索引样例，支持 queue-first 视图、筛选和分页。
 - review data 已独立存放在 Web 本地 SQLite 中，不写回 run 目录。
 - `Sample Review` 已提供按帧原图和 mask overlay 预览接口。
-- Web 首版导出已落地：`Run Detail`、`Compare`、`Reviews` 三处支持 CSV 下载。
+- Web 首版导出已落地：`Run Detail`、`Compare`、`Reviews`、`Failures` 四处支持 CSV 下载。
 - 当前默认索引根目录已对齐主线运行文档：未显式设置 `COAST_OUTPUT_ROOT` 时回退到 `/mnt/csip-500/share/fuyijun/coast-runs`。
-- 当前未覆盖的后续方向包括：`Failures` 单独导出、review list inline actions、JSON 导出、README/本地启动说明收口。
+- 当前未覆盖的后续方向包括：review list inline actions、JSON 导出、README/本地启动说明收口。
 - 相关验证已覆盖 Web 首页、详情页、失败页、对比页、样例审查、审查列表、索引层、review store 和报表校验测试。

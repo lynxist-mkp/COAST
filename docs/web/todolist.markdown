@@ -24,14 +24,11 @@
   - `Run Detail` 导出单 run 摘要 CSV
   - `Compare` 导出多 run 对比矩阵 CSV
   - `Reviews` 导出当前筛选结果 CSV
+  - `Failures` 导出当前筛选后的 failure records CSV
 
 ## 本次任务
 
 ### P1
-
-- [ ] 补 `Failures` 独立导出
-  - 目标：为失败页提供筛选后记录导出，而不只停留在页面浏览。
-  - 说明：当前只支持 `Run Detail`、`Compare`、`Reviews` 三类 CSV 导出。
 
 - [ ] 给 `Reviews` 增加 inline quick actions
   - 目标：在不离开 inbox 的前提下快速改 `queued_for_review`、`bookmarked` 或 `review_status`。
@@ -143,7 +140,7 @@
     - `tests/test_web_index.py`
 
 - [x] 落地 Web 首版 CSV 导出
-  - 结果：`Run Detail`、`Compare`、`Reviews` 已支持 CSV 下载，统一只读，不导出二进制产物。
+  - 结果：`Run Detail`、`Compare`、`Reviews`、`Failures` 已支持 CSV 下载，统一只读，不导出二进制产物。
   - 证据：
     - `src/coast/web/exporters.py`
     - `src/coast/web/routes.py`

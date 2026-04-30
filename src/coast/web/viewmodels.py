@@ -540,6 +540,18 @@ def _filter_failures(records: list[FailureIndexRecord], filters: FailureFilterSt
     ]
 
 
+def filter_failure_index_records(
+    *,
+    failures: list[FailureIndexRecord] | None = None,
+    filters: FailureFilterState,
+) -> list[FailureIndexRecord]:
+    source_failures = sorted(
+        list(failures or []),
+        key=lambda item: (-item.updated_at_ts, item.sample_key, item.run_path),
+    )
+    return _filter_failures(source_failures, filters)
+
+
 def _parse_updated_at_ts(value: str) -> float:
     if not value:
         return 0.0
@@ -556,6 +568,17 @@ def _compare_export_href(*, run_paths: list[str], locale: str) -> str:
         return ""
     query = "&".join(f"run_path={quote(path, safe='')}" for path in run_paths)
     return f"/compare/export?{query}&format=csv&lang={locale}"
+
+
+def _failures_export_href(*, filters: FailureFilterState, locale: str) -> str:
+    return (
+        f"/failures/export?run_path={quote(filters.run_path, safe='')}"
+        f"&stage={quote(filters.stage, safe='')}"
+        f"&failure_kind={quote(filters.failure_kind, safe='')}"
+        f"&reason={quote(filters.reason, safe='')}"
+        f"&error_type={quote(filters.error_type, safe='')}"
+        f"&format=csv&lang={locale}"
+    )
 
 
 def _reviews_export_href(*, filters: ReviewsFilterState, locale: str) -> str:
@@ -875,11 +898,8 @@ def build_failures_page_context(
         NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
-    source_failures = sorted(
-        list(failures or []),
-        key=lambda item: (-item.updated_at_ts, item.sample_key, item.run_path),
-    )
-    filtered_failures = _filter_failures(source_failures, filters)
+    source_failures = list(failures or [])
+    filtered_failures = filter_failure_index_records(failures=source_failures, filters=filters)
     page_state: PageState = "default"
     if not source_failures:
         page_state = "empty"
@@ -930,8 +950,8 @@ def build_failures_page_context(
         page_state=page_state,
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
-        export_href="",
-        export_enabled=False,
+        export_href=_failures_export_href(filters=filters, locale=normalized_locale),
+        export_enabled=True,
         locale=normalized_locale,
     )
 
