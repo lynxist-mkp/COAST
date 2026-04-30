@@ -92,3 +92,30 @@ def test_review_store_lists_records_and_builds_key_map(tmp_path: Path) -> None:
     }
     assert mapping[("paper/mevis_v1_main/stage2_eval_0428", "mevis/vid1/0")].bookmarked is True
     assert mapping[("paper/mevis_v1_main/repair_retry_0426", "mevis/vid1/2")].queued_for_review is True
+
+
+def test_review_store_quick_update_preserves_tags_and_note(tmp_path: Path) -> None:
+    store = SQLiteReviewStore(tmp_path / "web-data" / "reviews.sqlite3")
+    store.upsert(
+        run_path="paper/mevis_v1_main/stage2_eval_0428",
+        sample_key="mevis/vid1/0",
+        review_status="待审查",
+        tags=["alpha", "focus"],
+        note="keep me",
+        bookmarked=False,
+        queued_for_review=False,
+    )
+
+    updated = store.quick_update(
+        run_path="paper/mevis_v1_main/stage2_eval_0428",
+        sample_key="mevis/vid1/0",
+        review_status="已审查",
+        bookmarked=True,
+        queued_for_review=True,
+    )
+
+    assert updated.review_status == "已审查"
+    assert updated.bookmarked is True
+    assert updated.queued_for_review is True
+    assert updated.tags == ["alpha", "focus"]
+    assert updated.note == "keep me"

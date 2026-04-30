@@ -951,6 +951,10 @@ def test_reviews_page_renders_all_samples_when_queue_is_empty(tmp_path: Path) ->
     assert "person near the bench" in response.text
     assert "repair candidate two" in response.text
     assert "打开样例审查" in response.text
+    assert 'action="/reviews/quick-update"' in response.text
+    assert 'name="review_status"' in response.text
+    assert 'name="bookmarked"' in response.text
+    assert 'name="queued_for_review"' in response.text
 
 
 def test_reviews_page_defaults_to_queue_when_review_queue_exists(tmp_path: Path) -> None:
@@ -1006,6 +1010,127 @@ def test_reviews_page_supports_filters_and_query_search(tmp_path: Path) -> None:
     assert "person near the bench" in response.text
     assert "dog beside the bench" not in response.text
     assert "repair candidate two" not in response.text
+
+
+def test_reviews_quick_update_preserves_tags_note_and_redirect_filters(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+    client.app.state.review_store.upsert(
+        run_path="paper/mevis_v1_main/stage2_eval_0428",
+        sample_key="mevis/vid1/0",
+        review_status="待审查",
+        tags=["alpha", "focus"],
+        note="keep me",
+        bookmarked=False,
+        queued_for_review=False,
+    )
+
+    response = client.post(
+        "/reviews/quick-update",
+        data={
+            "run_path": "paper/mevis_v1_main/stage2_eval_0428",
+            "sample_key": "mevis/vid1/0",
+            "review_status": "已审查",
+            "bookmarked": "on",
+            "lang": "zh",
+            "run_path_filter": "paper/mevis_v1_main/stage2_eval_0428",
+            "review_status_filter": "待审查",
+            "queued_for_review_filter": "",
+            "bookmarked_filter": "",
+            "tag_filter": "focus",
+            "q_filter": "person",
+            "page": "2",
+            "page_size": "20",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == (
+        "/reviews?run_path=paper%2Fmevis_v1_main%2Fstage2_eval_0428&review_status=%E5%BE%85%E5%AE%A1%E6%9F%A5"
+        "&queued_for_review=&bookmarked=&tag=focus&q=person&page=2&page_size=20&lang=zh"
+    )
+    record = client.app.state.review_store.get("paper/mevis_v1_main/stage2_eval_0428", "mevis/vid1/0")
+    assert record.review_status == "已审查"
+    assert record.bookmarked is True
+    assert record.queued_for_review is False
+    assert record.tags == ["alpha", "focus"]
+    assert record.note == "keep me"
+
+
+def test_reviews_quick_update_removes_record_from_queue_view_when_unqueued(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+    client.app.state.review_store.upsert(
+        run_path="paper/mevis_v1_main/repair_retry_0426",
+        sample_key="mevis/vid1/2",
+        review_status="待复查",
+        tags=["urgent"],
+        note="queue first",
+        bookmarked=False,
+        queued_for_review=True,
+    )
+
+    response = client.post(
+        "/reviews/quick-update",
+        data={
+            "run_path": "paper/mevis_v1_main/repair_retry_0426",
+            "sample_key": "mevis/vid1/2",
+            "review_status": "待复查",
+            "lang": "zh",
+            "run_path_filter": "",
+            "review_status_filter": "",
+            "queued_for_review_filter": "true",
+            "bookmarked_filter": "",
+            "tag_filter": "",
+            "q_filter": "",
+            "page": "1",
+            "page_size": "50",
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert "repair candidate two" not in response.text
+    assert "没有样例符合当前筛选条件。" in response.text
+
+
+def test_reviews_quick_update_removes_record_from_status_view_when_status_changes(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+    client.app.state.review_store.upsert(
+        run_path="paper/mevis_v1_main/repair_retry_0426",
+        sample_key="mevis/vid1/2",
+        review_status="待复查",
+        tags=["urgent"],
+        note="status filter",
+        bookmarked=False,
+        queued_for_review=True,
+    )
+
+    response = client.post(
+        "/reviews/quick-update",
+        data={
+            "run_path": "paper/mevis_v1_main/repair_retry_0426",
+            "sample_key": "mevis/vid1/2",
+            "review_status": "已审查",
+            "queued_for_review": "on",
+            "lang": "zh",
+            "run_path_filter": "",
+            "review_status_filter": "待复查",
+            "queued_for_review_filter": "",
+            "bookmarked_filter": "",
+            "tag_filter": "",
+            "q_filter": "",
+            "page": "1",
+            "page_size": "50",
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert "repair candidate two" not in response.text
+    assert "没有样例符合当前筛选条件。" in response.text
 
 
 def test_reviews_page_exposes_export_link_and_downloads_all_filtered_rows(tmp_path: Path) -> None:

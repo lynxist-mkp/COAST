@@ -117,6 +117,26 @@ class SQLiteReviewStore:
     def record_map(self) -> dict[tuple[str, str], ReviewRecord]:
         return {(record.run_path, record.sample_key): record for record in self.list_records()}
 
+    def quick_update(
+        self,
+        *,
+        run_path: str,
+        sample_key: str,
+        review_status: str,
+        bookmarked: bool,
+        queued_for_review: bool,
+    ) -> ReviewRecord:
+        current = self.get(run_path, sample_key)
+        return self.upsert(
+            run_path=run_path,
+            sample_key=sample_key,
+            review_status=review_status,
+            tags=current.tags or [],
+            note=current.note,
+            bookmarked=bookmarked,
+            queued_for_review=queued_for_review,
+        )
+
     def upsert(
         self,
         *,

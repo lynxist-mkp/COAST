@@ -30,10 +30,6 @@
 
 ### P1
 
-- [ ] 给 `Reviews` 增加 inline quick actions
-  - 目标：在不离开 inbox 的前提下快速改 `queued_for_review`、`bookmarked` 或 `review_status`。
-  - 约束：不能破坏当前 `/sample-review` 作为单样例工作台的主语义。
-
 - [ ] 补导出格式扩展评估
   - 目标：判断是否需要在 CSV 之外增加 `JSON` 导出。
   - 说明：当前 PRD 与实现都固定为 CSV-first。
@@ -138,6 +134,15 @@
     - `src/coast/web/templates/reviews/index.html`
     - `tests/test_web_app.py`
     - `tests/test_web_index.py`
+
+- [x] 给 `Reviews` 增加 inline quick actions
+  - 结果：已支持在 `/reviews` 内快速修改 `review_status`、`bookmarked`、`queued_for_review`，并在提交后重跑当前筛选视图。
+  - 证据：
+    - `src/coast/web/routes.py`
+    - `src/coast/web/templates/reviews/index.html`
+    - `src/coast/web/review_store.py`
+    - `tests/test_web_app.py`
+    - `tests/test_web_review_store.py`
 
 - [x] 落地 Web 首版 CSV 导出
   - 结果：`Run Detail`、`Compare`、`Reviews`、`Failures` 已支持 CSV 下载，统一只读，不导出二进制产物。

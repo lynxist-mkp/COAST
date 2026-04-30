@@ -21,6 +21,8 @@ from .viewmodels import (
     FailureRecordView,
     FailureRunOption,
     SampleReviewPreview,
+    ReviewsFilterState,
+    _reviews_query_string,
     build_compare_rows,
     build_compare_page_context,
     build_failures_page_context,
@@ -386,6 +388,49 @@ async def reviews_index(
             "ui": ui,
             "locale": locale,
         },
+    )
+
+
+@router.post("/reviews/quick-update")
+async def reviews_quick_update(
+    request: Request,
+    run_path: str = Form(...),
+    sample_key: str = Form(...),
+    review_status: str = Form(""),
+    bookmarked: str | None = Form(None),
+    queued_for_review: str | None = Form(None),
+    lang: str = Form(""),
+    run_path_filter: str = Form(""),
+    review_status_filter: str = Form(""),
+    queued_for_review_filter: str = Form(""),
+    bookmarked_filter: str = Form(""),
+    tag_filter: str = Form(""),
+    q_filter: str = Form(""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+) -> RedirectResponse:
+    locale = _current_locale(request, lang)
+    review_store = getattr(request.app.state, "review_store")
+    review_store.quick_update(
+        run_path=run_path,
+        sample_key=sample_key,
+        review_status=review_status,
+        bookmarked=bookmarked is not None,
+        queued_for_review=queued_for_review is not None,
+    )
+    filters = ReviewsFilterState(
+        run_path=run_path_filter.strip(),
+        review_status=review_status_filter.strip(),
+        queued_for_review=queued_for_review_filter.strip(),
+        bookmarked=bookmarked_filter.strip(),
+        tag=tag_filter.strip(),
+        q=q_filter.strip(),
+        page=max(int(page or 1), 1),
+        page_size=min(max(int(page_size or 50), 1), 100),
+    )
+    return RedirectResponse(
+        url=f"/reviews?{_reviews_query_string(filters=filters, locale=locale, page=filters.page, page_size=filters.page_size)}",
+        status_code=303,
     )
 
 

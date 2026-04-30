@@ -415,6 +415,7 @@ ReviewStatus 只属于 Web 的 review data，不属于 run 执行真相。
 
 - 按 run、review status、queue、bookmark、tag 和文本搜索过滤样例
 - 服务端分页浏览所有已索引样例
+- 在列表内快速修改 `review_status`、`bookmarked` 和 `queued_for_review`
 - 从列表进入单个样例的 `Sample Review`
 - 导出当前筛选下的审查记录
 
@@ -566,6 +567,8 @@ Web 不应重复实现底层验收逻辑，而应直接建立在现有报表逻�
 - `Compare` 页面已落地，支持多 run 的指标、完成度、缓存和失败结构对比。
 - `Sample Review` 已落地，支持样例元信息、Stage1 摘要、frame/mask preview、日志上下文和 review form。
 - `Reviews` 全局审查列表已落地，覆盖所有已索引样例，支持 queue-first 视图、筛选和分页。
+- `Reviews` 已支持 lightweight inline triage，可直接修改 `review_status`、`bookmarked` 和 `queued_for_review`。
+- `tags` 与 `note` 仍由 `Sample Review` 承载，不在 review inbox 列表内编辑。
 - review data 已独立存放在 Web 本地 SQLite 中，不写回 run 目录。
 - `Sample Review` 已提供按帧原图和 mask overlay 预览接口。
 - Web 首版导出已落地：`Run Detail`、`Compare`、`Reviews`、`Failures` 四处支持 CSV 下载。

@@ -592,6 +592,29 @@ def _reviews_export_href(*, filters: ReviewsFilterState, locale: str) -> str:
     )
 
 
+def _reviews_query_string(
+    *,
+    filters: ReviewsFilterState,
+    locale: str,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> str:
+    parts = [
+        f"run_path={quote(filters.run_path, safe='')}",
+        f"review_status={quote(filters.review_status, safe='')}",
+        f"queued_for_review={quote(filters.queued_for_review, safe='')}",
+        f"bookmarked={quote(filters.bookmarked, safe='')}",
+        f"tag={quote(filters.tag, safe='')}",
+        f"q={quote(filters.q, safe='')}",
+    ]
+    if page is not None:
+        parts.append(f"page={page}")
+    if page_size is not None:
+        parts.append(f"page_size={page_size}")
+    parts.append(f"lang={locale}")
+    return "&".join(parts)
+
+
 def build_compare_rows(
     *,
     selected_runs: list[RunSummaryView],
@@ -1107,11 +1130,7 @@ def build_reviews_page_context(
     paged_rows = filtered_rows[start:end]
 
     def page_href(page_number: int) -> str:
-        return (
-            f"/reviews?run_path={quote(filters.run_path, safe='')}&review_status={quote(filters.review_status, safe='')}"
-            f"&queued_for_review={quote(filters.queued_for_review, safe='')}&bookmarked={quote(filters.bookmarked, safe='')}"
-            f"&tag={quote(filters.tag, safe='')}&q={quote(filters.q, safe='')}&page={page_number}&page_size={normalized_page_size}&lang={normalized_locale}"
-        )
+        return f"/reviews?{_reviews_query_string(filters=filters, locale=normalized_locale, page=page_number, page_size=normalized_page_size)}"
 
     run_options = [
         FailureRunOption(value=run.run_path, label=f"{run.experiment} / {run.run_id}")

@@ -140,6 +140,7 @@
               </thead>
               <tbody>
                 {% for record in page.records %}
+                  {% set form_id = "quick-update-" ~ loop.index %}
                   <tr>
                     <td>
                       <div class="metric-stack">
@@ -152,14 +153,48 @@
                     <td>{{ record.video }}</td>
                     <td>{{ record.exp_id }}</td>
                     <td>{{ record.sentence }}</td>
-                    <td>{{ record.review_status }}</td>
-                    <td>{{ ui.reviews_page.yes if record.bookmarked else ui.reviews_page.no }}</td>
-                    <td>{{ ui.reviews_page.yes if record.queued_for_review else ui.reviews_page.no }}</td>
+                    <td>
+                      <select name="review_status" form="{{ form_id }}">
+                        {% for option in ["待审查", "已审查", "待复查"] %}
+                          <option value="{{ option }}" {% if record.review_status == option %}selected{% endif %}>{{ option }}</option>
+                        {% endfor %}
+                      </select>
+                    </td>
+                    <td>
+                      <label class="checkbox-row">
+                        <input type="checkbox" name="bookmarked" form="{{ form_id }}" {% if record.bookmarked %}checked{% endif %}>
+                        <span>{{ ui.reviews_page.yes if record.bookmarked else ui.reviews_page.no }}</span>
+                      </label>
+                    </td>
+                    <td>
+                      <label class="checkbox-row">
+                        <input type="checkbox" name="queued_for_review" form="{{ form_id }}" {% if record.queued_for_review %}checked{% endif %}>
+                        <span>{{ ui.reviews_page.yes if record.queued_for_review else ui.reviews_page.no }}</span>
+                      </label>
+                    </td>
                     <td>{{ ", ".join(record.tags) if record.tags else "—" }}</td>
                     <td>{{ record.updated_at or "—" }}</td>
                     <td>{{ ui.reviews_page.yes if record.has_failure else ui.reviews_page.no }}</td>
                     <td>{{ ui.reviews_page.yes if record.has_metrics else ui.reviews_page.no }}</td>
-                    <td><a class="inline-link" href="{{ record.sample_review_href }}">{{ ui.reviews_page.open_sample_review }}</a></td>
+                    <td>
+                      <div class="metric-stack">
+                        <form id="{{ form_id }}" method="post" action="/reviews/quick-update">
+                          <input type="hidden" name="lang" value="{{ locale }}">
+                          <input type="hidden" name="run_path" value="{{ record.run_path }}">
+                          <input type="hidden" name="sample_key" value="{{ record.sample_key }}">
+                          <input type="hidden" name="run_path_filter" value="{{ page.filters.run_path }}">
+                          <input type="hidden" name="review_status_filter" value="{{ page.filters.review_status }}">
+                          <input type="hidden" name="queued_for_review_filter" value="{{ page.filters.queued_for_review }}">
+                          <input type="hidden" name="bookmarked_filter" value="{{ page.filters.bookmarked }}">
+                          <input type="hidden" name="tag_filter" value="{{ page.filters.tag }}">
+                          <input type="hidden" name="q_filter" value="{{ page.filters.q }}">
+                          <input type="hidden" name="page" value="{{ page.pagination.page }}">
+                          <input type="hidden" name="page_size" value="{{ page.pagination.page_size }}">
+                          <button type="submit" class="action-button">{{ ui.reviews_page.save }}</button>
+                        </form>
+                        <a class="inline-link" href="{{ record.sample_review_href }}">{{ ui.reviews_page.open_sample_review }}</a>
+                      </div>
+                    </td>
                   </tr>
                 {% endfor %}
               </tbody>
