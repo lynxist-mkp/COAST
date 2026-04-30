@@ -29,8 +29,15 @@ from coast.env.gpu import check_gpu_runtime
 from coast.evaluation import build_ground_truth, compute_sample_metrics, load_gt_resources, resize_volume_nearest
 from coast.evaluation import summarize_metrics as summarize_metric_values
 from coast.methods.chunking import chunk_expression
+from coast.methods.mllm_chunker import chunk_sample_with_mllm, release_mllm_chunker_runtime
 from coast.methods.mosaic import select_sampled_positions
-from coast.methods.stage1 import StageOneResult, artifact_name, build_stage1_from_scores, run_stage1
+from coast.methods.stage1 import (
+    StageOneResult,
+    artifact_name,
+    build_stage1_from_scores,
+    resolve_stage1_clauses,
+    run_stage1,
+)
 from coast.models import validate_model_registry
 from coast.reports import analyze_runs, write_summary
 from coast.scoring import FakeScorer, JsonScoreProvider
@@ -339,10 +346,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     stage = cfg.runtime.stage
     scoring_mode = cfg.runtime.scoring_mode
     scores_file = cfg.runtime.scores_file
+    _validate_mllm_chunker_preflight(cfg, stage=stage)
     scorer = _build_scorer(scoring_mode, scores_file, cfg) if stage == "stage1" or (stage == "stage2" and args.no_cache) else None
     run_id = args.run_id or strftime("%Y%m%d_%H%M%S")
     exp_name = cfg.experiment.replace("/", "_")
     run_dir = Path(cfg.paths.output_root) / exp_name / run_id
+    chunker_cache = CacheManager.from_paths(cfg.paths, refresh=args.refresh_cache)
+    chunker_runner = _build_mllm_chunker_runner(cfg, chunker_cache)
     write_resolved_config(cfg, run_dir / "config.resolved.yaml")
     samples = collect_samples(cfg.dataset.name, Path(cfg.paths.data_root), cfg.dataset.split)
     keys_file = _resolve_keys_file(cfg.dataset.keys_file, Path.cwd(), ignore_missing=args.ignore_missing_keys)
@@ -416,6 +426,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             state=state,
             cfg=cfg,
             scorer=scorer,
+            chunker_runner=chunker_runner,
             reuse_existing=False,
         )
         _append_run_log(run_log, "stage_end", stage=stage, completed=completed, failed=failed)
@@ -454,6 +465,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 state=state,
                 cfg=cfg,
                 scorer=scorer,
+                chunker_runner=chunker_runner,
                 segmenter=build_segmenter(cfg),
                 gt_resources=gt_resources,
                 run_log=run_log,
@@ -477,6 +489,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 cache_stats=cache_stats,
                 scoring_mode=scoring_mode,
                 scores_file=scores_file,
+                chunker_runner=chunker_runner,
                 run_log=run_log,
             )
         state.save()
@@ -522,6 +535,48 @@ def _resolve_keys_file(keys_file: str | None, project_root: Path, *, ignore_miss
     raise ConfigError(f"Selected keys file is missing: {resolved}")
 
 
+def _build_mllm_chunker_runner(cfg, cache: CacheManager):
+    if not cfg.method.use_mllm_chunker:
+        return None
+    model_key = cfg.method.mllm_chunker_model_key
+    model_spec = cfg.models.get(model_key)
+    if model_spec is None:
+        raise ConfigError(f"MLLM chunker model key is not registered: {model_key}")
+    model_path = str(model_spec.path)
+
+    def run(sample):
+        return chunk_sample_with_mllm(
+            sample,
+            cache=cache,
+            model_key=model_key,
+            model_path=model_path,
+        )
+
+    return run
+
+
+def _validate_mllm_chunker_preflight(cfg, *, stage: str) -> None:
+    if stage not in {"stage1", "stage2"}:
+        return
+    if not cfg.method.use_mllm_chunker:
+        return
+    model_key = cfg.method.mllm_chunker_model_key
+    model_spec = cfg.models.get(model_key)
+    if model_spec is None:
+        raise ConfigError(f"MLLM chunker model key is not registered: {model_key}")
+    model_path = Path(model_spec.path)
+    if not model_path.exists():
+        raise ConfigError(f"MLLM chunker model is missing: {model_key} ({model_path})")
+    for module_name in ("torch", "transformers", "PIL"):
+        try:
+            __import__(module_name)
+        except Exception as exc:
+            raise ConfigError(
+                f"MLLM chunker runtime dependency is unavailable: {module_name} ({exc}). "
+                "Run `scripts/env/sync_gpu.sh`."
+            ) from exc
+
+
 def _run_stage1_samples(
     *,
     samples,
@@ -529,28 +584,32 @@ def _run_stage1_samples(
     state: RunState,
     cfg,
     scorer: object,
+    chunker_runner,
     reuse_existing: bool,
 ) -> tuple[int, int, list[int]]:
     completed = 0
     failed = 0
     selected_lengths: list[int] = []
-    for sample in samples:
-        key = sample_key(sample)
-        artifact_path = artifact_dir / artifact_name(key)
-        try:
-            if reuse_existing and artifact_path.is_file():
-                result = StageOneResult.from_dict(json.loads(artifact_path.read_text()))
-            else:
-                result = run_stage1(sample, method=cfg.method, scorer=scorer)
-                result.write_json(artifact_path)
-            state.record_completed(key)
-            completed += 1
-            selected_lengths.append(len(result.selected_clip_indices))
-        except Exception as exc:
-            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
-            failed += 1
-    state.save()
-    return completed, failed, selected_lengths
+    try:
+        for sample in samples:
+            key = sample_key(sample)
+            artifact_path = artifact_dir / artifact_name(key)
+            try:
+                if reuse_existing and artifact_path.is_file():
+                    result = StageOneResult.from_dict(json.loads(artifact_path.read_text()))
+                else:
+                    result = run_stage1(sample, method=cfg.method, scorer=scorer, chunker_runner=chunker_runner)
+                    result.write_json(artifact_path)
+                state.record_completed(key)
+                completed += 1
+                selected_lengths.append(len(result.selected_clip_indices))
+            except Exception as exc:
+                state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                failed += 1
+        state.save()
+        return completed, failed, selected_lengths
+    finally:
+        release_mllm_chunker_runtime()
 
 
 def _resolve_frame_path(sample, frame_index: int) -> Path:
@@ -591,6 +650,7 @@ def _run_stage2_samples(
     state: RunState,
     cfg,
     scorer: object,
+    chunker_runner,
     segmenter,
     gt_resources: dict[str, dict],
     run_log: Path,
@@ -601,130 +661,133 @@ def _run_stage2_samples(
     stage2_failed = 0
     missing_gt = 0
     result_only_samples: list[object] = []
-    for sample in samples:
-        key = sample_key(sample)
-        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
-        result_path = sample_dir / "result.json"
-        skip_reason = state.skips.get(key)
-        status = _stage2_sample_status(
-            sample=sample,
-            run_dir=run_dir,
-            stage2_artifact_dir=stage2_artifact_dir,
-            metrics_path=metrics_path,
-            state=state,
-            eval_metrics=cfg.runtime.eval_metrics,
-        )
-        if status == "complete" and cfg.runtime.resume:
-            state.record_completed(key)
-            stage1_completed += 1
-            stage2_completed += 1
-            if skip_reason == "missing_gt":
-                missing_gt += 1
-                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
-            else:
-                _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
-            continue
-        if status == "result_only" and cfg.runtime.resume:
-            result_only_samples.append(sample)
-            continue
-        try:
-            stage1_artifact = stage1_artifact_dir / artifact_name(key)
-            if stage1_artifact.is_file():
-                stage1_result = StageOneResult.from_dict(json.loads(stage1_artifact.read_text()))
-            else:
-                stage1_result = run_stage1(sample, method=cfg.method, scorer=scorer)
-                stage1_result.write_json(stage1_artifact)
-        except Exception as exc:
-            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
-            stage1_failed += 1
-            stage2_failed += 1
-            continue
-        stage1_completed += 1
-        try:
-            frames = _load_sample_frames(sample)
-            clip_indices = [idx for idx in stage1_result.selected_clip_indices if 0 <= idx < len(frames)]
-            if not clip_indices:
-                raise RuntimeError("Stage1 selected no valid clip frames")
-            clip_frames = [frames[idx] for idx in clip_indices]
-            prediction = segmenter.predict_clip_masks(clip_frames, sample.sentence)
-            raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
-            clip_masks = normalize_masks_array(raw_masks)
-            if clip_masks is None:
-                raise RuntimeError("Stage2 backend returned invalid clip masks")
-            sample_dir.mkdir(parents=True, exist_ok=True)
-            clip_mask_path = sample_dir / "clip_masks.npy"
-            np.save(clip_mask_path, clip_masks)
-            full_mask_path: Path | None = None
-            warnings: list[str] = []
-            if cfg.backend.sam2.enabled:
-                full_masks = propagate_with_sam2(
-                    frames=frames,
-                    clip_indices=clip_indices,
-                    clip_masks=clip_masks,
-                    sam2_config=cfg.backend.sam2.config,
-                    sam2_checkpoint=cfg.backend.sam2.checkpoint,
-                    device=cfg.backend.sam2.device,
-                )
-                if full_masks is None:
-                    raise RuntimeError("SAM2 propagation returned no full-video masks")
-                full_mask_path = sample_dir / "full_masks.npy"
-                np.save(full_mask_path, normalize_masks_array(full_masks))
-            else:
-                warnings.append("sam2_disabled")
-            result = StageTwoResult(
-                sample_key=key,
-                backend=cfg.backend.name,
-                stage1_artifact=str(stage1_artifact.relative_to(stage1_artifact.parents[2])),
-                clip_indices=clip_indices,
-                clip_mask_path=str(clip_mask_path.relative_to(stage1_artifact.parents[2])),
-                full_mask_path=(str(full_mask_path.relative_to(stage1_artifact.parents[2])) if full_mask_path else None),
-                prediction_text=str(prediction.get("prediction_text") or prediction.get("prediction") or "")
-                if isinstance(prediction, dict)
-                else "",
-                warnings=warnings,
+    try:
+        for sample in samples:
+            key = sample_key(sample)
+            sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+            result_path = sample_dir / "result.json"
+            skip_reason = state.skips.get(key)
+            status = _stage2_sample_status(
+                sample=sample,
+                run_dir=run_dir,
+                stage2_artifact_dir=stage2_artifact_dir,
+                metrics_path=metrics_path,
+                state=state,
+                eval_metrics=cfg.runtime.eval_metrics,
             )
-            result.write_json(result_path)
-            state.record_completed(key)
-            stage2_completed += 1
-            if cfg.runtime.eval_metrics:
-                metric = _compute_stage2_metric(
-                    sample=sample,
-                    prediction_path=full_mask_path or clip_mask_path,
-                    gt_resources=gt_resources,
-                )
-                if metric is None:
-                    state.record_skip(key, "missing_gt")
+            if status == "complete" and cfg.runtime.resume:
+                state.record_completed(key)
+                stage1_completed += 1
+                stage2_completed += 1
+                if skip_reason == "missing_gt":
                     missing_gt += 1
                     _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
                 else:
-                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
-                        _append_metric(metrics_path, key, sample, metric, full_mask_path or clip_mask_path, run_dir)
-                    state.record_metric(key, metric)
-            _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
-        except Exception as exc:
-            state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
-            _append_run_log(
-                run_log,
-                "sample_failed",
-                stage="stage2",
-                key=key,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
+                    _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
+                continue
+            if status == "result_only" and cfg.runtime.resume:
+                result_only_samples.append(sample)
+                continue
+            try:
+                stage1_artifact = stage1_artifact_dir / artifact_name(key)
+                if stage1_artifact.is_file():
+                    stage1_result = StageOneResult.from_dict(json.loads(stage1_artifact.read_text()))
+                else:
+                    stage1_result = run_stage1(sample, method=cfg.method, scorer=scorer, chunker_runner=chunker_runner)
+                    stage1_result.write_json(stage1_artifact)
+            except Exception as exc:
+                state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                stage1_failed += 1
+                stage2_failed += 1
+                continue
+            stage1_completed += 1
+            try:
+                frames = _load_sample_frames(sample)
+                clip_indices = [idx for idx in stage1_result.selected_clip_indices if 0 <= idx < len(frames)]
+                if not clip_indices:
+                    raise RuntimeError("Stage1 selected no valid clip frames")
+                clip_frames = [frames[idx] for idx in clip_indices]
+                prediction = segmenter.predict_clip_masks(clip_frames, sample.sentence)
+                raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
+                clip_masks = normalize_masks_array(raw_masks)
+                if clip_masks is None:
+                    raise RuntimeError("Stage2 backend returned invalid clip masks")
+                sample_dir.mkdir(parents=True, exist_ok=True)
+                clip_mask_path = sample_dir / "clip_masks.npy"
+                np.save(clip_mask_path, clip_masks)
+                full_mask_path: Path | None = None
+                warnings: list[str] = []
+                if cfg.backend.sam2.enabled:
+                    full_masks = propagate_with_sam2(
+                        frames=frames,
+                        clip_indices=clip_indices,
+                        clip_masks=clip_masks,
+                        sam2_config=cfg.backend.sam2.config,
+                        sam2_checkpoint=cfg.backend.sam2.checkpoint,
+                        device=cfg.backend.sam2.device,
+                    )
+                    if full_masks is None:
+                        raise RuntimeError("SAM2 propagation returned no full-video masks")
+                    full_mask_path = sample_dir / "full_masks.npy"
+                    np.save(full_mask_path, normalize_masks_array(full_masks))
+                else:
+                    warnings.append("sam2_disabled")
+                result = StageTwoResult(
+                    sample_key=key,
+                    backend=cfg.backend.name,
+                    stage1_artifact=str(stage1_artifact.relative_to(stage1_artifact.parents[2])),
+                    clip_indices=clip_indices,
+                    clip_mask_path=str(clip_mask_path.relative_to(stage1_artifact.parents[2])),
+                    full_mask_path=(str(full_mask_path.relative_to(stage1_artifact.parents[2])) if full_mask_path else None),
+                    prediction_text=str(prediction.get("prediction_text") or prediction.get("prediction") or "")
+                    if isinstance(prediction, dict)
+                    else "",
+                    warnings=warnings,
+                )
+                result.write_json(result_path)
+                state.record_completed(key)
+                stage2_completed += 1
+                if cfg.runtime.eval_metrics:
+                    metric = _compute_stage2_metric(
+                        sample=sample,
+                        prediction_path=full_mask_path or clip_mask_path,
+                        gt_resources=gt_resources,
+                    )
+                    if metric is None:
+                        state.record_skip(key, "missing_gt")
+                        missing_gt += 1
+                        _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+                    else:
+                        if key not in state.metrics or not _metric_line_exists(metrics_path, key):
+                            _append_metric(metrics_path, key, sample, metric, full_mask_path or clip_mask_path, run_dir)
+                        state.record_metric(key, metric)
+                _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
+            except Exception as exc:
+                state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                _append_run_log(
+                    run_log,
+                    "sample_failed",
+                    stage="stage2",
+                    key=key,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+                stage2_failed += 1
+        if result_only_samples:
+            repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
+                samples=result_only_samples,
+                run_dir=run_dir,
+                state=state,
+                metrics_path=metrics_path,
+                gt_resources=gt_resources,
+                run_log=run_log,
             )
-            stage2_failed += 1
-    if result_only_samples:
-        repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
-            samples=result_only_samples,
-            run_dir=run_dir,
-            state=state,
-            metrics_path=metrics_path,
-            gt_resources=gt_resources,
-            run_log=run_log,
-        )
-        stage1_completed += repaired_count + missing_gt_count
-        stage2_completed += repaired_count + missing_gt_count
-        missing_gt += missing_gt_count
-    return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+            stage1_completed += repaired_count + missing_gt_count
+            stage2_completed += repaired_count + missing_gt_count
+            missing_gt += missing_gt_count
+        return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+    finally:
+        release_mllm_chunker_runtime()
 
 
 def _run_stage2_samples_cached(
@@ -743,6 +806,7 @@ def _run_stage2_samples_cached(
     cache_stats: CacheStats,
     scoring_mode: str,
     scores_file: str | None,
+    chunker_runner,
     run_log: Path,
 ) -> tuple[int, int, int, int, int]:
     stage1_completed = 0
@@ -767,359 +831,363 @@ def _run_stage2_samples_cached(
             segmenter = segmenter_factory()
         return segmenter
 
-    for sample in samples:
-        key = sample_key(sample)
-        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
-        result_path = sample_dir / "result.json"
-        status = _stage2_sample_status(
-            sample=sample,
-            run_dir=run_dir,
-            stage2_artifact_dir=stage2_artifact_dir,
-            metrics_path=metrics_path,
-            state=state,
-            eval_metrics=cfg.runtime.eval_metrics,
-        )
-        if status == "complete" and cfg.runtime.resume:
-            state.record_completed(key)
-            stage1_completed += 1
-            stage2_completed += 1
-            if state.skips.get(key) == "missing_gt":
-                missing_gt += 1
-                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
-            else:
-                _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
-            continue
-        if status == "result_only" and cfg.runtime.resume:
-            result_only_samples.append(sample)
-            continue
-        # Batch pass 1: score remaining samples first. This keeps LongCLIP work separate
-        # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
-        try:
-            clauses = chunk_expression(sample.sentence, force_single_clause=cfg.method.force_single_clause)
-            frame_indices = select_sampled_positions(len(sample.frame_names), cfg.method.tsg_stride, cfg.method.tsg_max_samples)
-            qframe_fp = qframe_fingerprint(
+    try:
+        for sample in samples:
+            key = sample_key(sample)
+            status = _stage2_sample_status(
                 sample=sample,
-                clauses=clauses,
-                frame_indices=frame_indices,
-                method=cfg.method,
-                scoring_mode=scoring_mode,
-                scorer_identity=_scorer_identity(scoring_mode, scores_file, cfg),
+                run_dir=run_dir,
+                stage2_artifact_dir=stage2_artifact_dir,
+                metrics_path=metrics_path,
+                state=state,
+                eval_metrics=cfg.runtime.eval_metrics,
             )
-            score_payload = cache.read_json("qframe_scores", qframe_fp, stats=cache_stats, kind="qframe")
-            _append_run_log(
-                run_log,
-                "cache_hit" if score_payload and score_payload.get("scores") is not None else "cache_miss",
-                stage="qframe_scores",
-                kind="qframe",
-                key=key,
-            )
-            if score_payload and score_payload.get("scores") is not None:
-                score_maps = _scores_from_json(score_payload["scores"])
-            else:
-                score_maps = _score_sample_for_cache(
-                    get_scorer(),
-                    sample=sample,
-                    clauses=clauses,
-                    frame_indices=frame_indices,
-                )
-                cache.write_json(
-                    "qframe_scores",
-                    qframe_fp,
-                    {
-                        "fingerprint": qframe_fp,
-                        "sample_key": key,
-                        "clauses": clauses,
-                        "frame_indices": frame_indices,
-                        "scores": _scores_to_json(score_maps),
-                    },
-                )
-            contexts.append(
-                {
-                    "sample": sample,
-                    "key": key,
-                    "clauses": clauses,
-                    "frame_indices": frame_indices,
-                    "score_maps": score_maps,
-                    "qframe_fp": qframe_fp,
-                }
-            )
-        except Exception as exc:
-            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
-            stage1_failed += 1
-            stage2_failed += 1
-    _release_qframe_runtime()
-
-    if result_only_samples:
-        repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
-            samples=result_only_samples,
-            run_dir=run_dir,
-            state=state,
-            metrics_path=metrics_path,
-            gt_resources=gt_resources,
-            run_log=run_log,
-        )
-        stage1_completed += repaired_count + missing_gt_count
-        stage2_completed += repaired_count + missing_gt_count
-        missing_gt += missing_gt_count
-
-    # Batch pass 2: build all Stage1 plans from score caches.
-    planned_contexts: list[dict[str, object]] = []
-    for context in contexts:
-        sample = context["sample"]
-        key = str(context["key"])
-        try:
-            stage1_fp = stage1_fingerprint(str(context["qframe_fp"]), cfg.method)
-            stage1_payload = cache.read_json("stage1_plans", stage1_fp, stats=cache_stats, kind="stage1")
-            if stage1_payload and stage1_payload.get("result"):
-                stage1_result = StageOneResult.from_dict(stage1_payload["result"])
-            else:
-                stage1_result = build_stage1_from_scores(
-                    sample=sample,
-                    method=cfg.method,
-                    clauses=list(context["clauses"]),
-                    frame_indices=list(context["frame_indices"]),
-                    score_maps=context["score_maps"],
-                )
-                cache.write_json(
-                    "stage1_plans",
-                    stage1_fp,
-                    {
-                        "fingerprint": stage1_fp,
-                        "sample_key": key,
-                        "qframe_fingerprint": str(context["qframe_fp"]),
-                        "result": stage1_result.to_dict(),
-                    },
-                )
-                _append_run_log(run_log, "cache_write", stage="stage1_plans", kind="stage1", key=key)
-            stage1_result.write_json(stage1_artifact_dir / artifact_name(key))
-            context["stage1_result"] = stage1_result
-            context["stage1_fp"] = stage1_fp
-            planned_contexts.append(context)
-            stage1_completed += 1
-        except Exception as exc:
-            state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
-            _append_run_log(
-                run_log,
-                "sample_failed",
-                stage="stage1",
-                key=key,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            stage1_failed += 1
-            stage2_failed += 1
-
-    # Batch pass 3: run or restore all Sa2VA clip masks.
-    clipped_contexts: list[dict[str, object]] = []
-    for context in planned_contexts:
-        sample = context["sample"]
-        key = str(context["key"])
-        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
-        sample_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            stage1_result = context["stage1_result"]
-            stage1_fp = str(context["stage1_fp"])
-            clip_fp = mask_fingerprint("clip_mask", stage1_fp, file_identity(cfg.backend.model_path))
-            clip_cache_dir = cache.dir_path("clip_masks", clip_fp)
-            clip_cache_mask = clip_cache_dir / "clip_masks.npy"
-            clip_cache_result = clip_cache_dir / "result.json"
-            clip_mask_path = sample_dir / "clip_masks.npy"
-            prediction_text = ""
-            clip_indices = list(stage1_result.selected_clip_indices)
-            if _cache_file_available(cache, clip_cache_mask, clip_cache_result, cache_stats, "clip_mask"):
-                _append_run_log(run_log, "cache_hit", stage="clip_masks", kind="clip_mask", key=key)
-                copy_or_link(clip_cache_mask, clip_mask_path)
-                clip_payload = json.loads(clip_cache_result.read_text())
-                prediction_text = str(clip_payload.get("prediction_text") or "")
-                clip_indices = [int(item) for item in clip_payload.get("clip_indices", clip_indices)]
-            else:
-                _append_run_log(run_log, "cache_miss", stage="clip_masks", kind="clip_mask", key=key)
-                frames = _load_sample_frames(sample)
-                clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
-                if not clip_indices:
-                    raise RuntimeError("Stage1 selected no valid clip frames")
-                clip_frames = [frames[idx] for idx in clip_indices]
-                prediction = get_segmenter().predict_clip_masks(clip_frames, sample.sentence)
-                raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
-                clip_masks = normalize_masks_array(raw_masks)
-                if clip_masks is None:
-                    raise RuntimeError("Stage2 backend returned invalid clip masks")
-                np.save(clip_mask_path, clip_masks)
-                prediction_text = (
-                    str(prediction.get("prediction_text") or prediction.get("prediction") or "")
-                    if isinstance(prediction, dict)
-                    else ""
-                )
-                _write_mask_cache(
-                    cache_dir=clip_cache_dir,
-                    mask_name="clip_masks.npy",
-                    mask_array=clip_masks,
-                    metadata={
-                        "fingerprint": clip_fp,
-                        "sample_key": key,
-                        "stage1_fingerprint": stage1_fp,
-                        "clip_indices": clip_indices,
-                        "prediction_text": prediction_text,
-                    },
-                )
-                _append_run_log(run_log, "cache_write", stage="clip_masks", kind="clip_mask", key=key)
-            context["clip_fp"] = clip_fp
-            context["clip_indices"] = clip_indices
-            context["clip_mask_path"] = clip_mask_path
-            context["prediction_text"] = prediction_text
-            clipped_contexts.append(context)
-        except Exception as exc:
-            state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
-            _append_run_log(
-                run_log,
-                "sample_failed",
-                stage="stage2",
-                key=key,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            stage2_failed += 1
-    _release_sa2va_runtime()
-
-    # Batch pass 4: run or restore all SAM2 full-video masks.
-    full_contexts: list[dict[str, object]] = []
-    for context in clipped_contexts:
-        sample = context["sample"]
-        key = str(context["key"])
-        sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
-        try:
-            clip_fp = str(context["clip_fp"])
-            clip_indices = [int(item) for item in context["clip_indices"]]
-            clip_mask_path = Path(context["clip_mask_path"])
-            clip_masks = np.load(clip_mask_path)
-            full_mask_path: Path | None = None
-            warnings: list[str] = []
-            full_fp = clip_fp
-            if cfg.backend.sam2.enabled:
-                full_fp = mask_fingerprint(
-                    "full_mask",
-                    clip_fp,
-                    {
-                        "config": file_identity(cfg.backend.sam2.config),
-                        "checkpoint": file_identity(cfg.backend.sam2.checkpoint),
-                        "device": cfg.backend.sam2.device,
-                    },
-                )
-                full_cache_dir = cache.dir_path("full_masks", full_fp)
-                full_cache_mask = full_cache_dir / "full_masks.npy"
-                full_cache_result = full_cache_dir / "result.json"
-                full_mask_path = sample_dir / "full_masks.npy"
-                if _cache_file_available(cache, full_cache_mask, full_cache_result, cache_stats, "full_mask"):
-                    _append_run_log(run_log, "cache_hit", stage="full_masks", kind="full_mask", key=key)
-                    copy_or_link(full_cache_mask, full_mask_path)
+            if status == "complete" and cfg.runtime.resume:
+                state.record_completed(key)
+                stage1_completed += 1
+                stage2_completed += 1
+                if state.skips.get(key) == "missing_gt":
+                    missing_gt += 1
+                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
                 else:
-                    _append_run_log(run_log, "cache_miss", stage="full_masks", kind="full_mask", key=key)
-                    frames = _load_sample_frames(sample)
-                    full_masks = propagate_with_sam2(
-                        frames=frames,
-                        clip_indices=clip_indices,
-                        clip_masks=clip_masks,
-                        sam2_config=cfg.backend.sam2.config,
-                        sam2_checkpoint=cfg.backend.sam2.checkpoint,
-                        device=cfg.backend.sam2.device,
+                    _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
+                continue
+            if status == "result_only" and cfg.runtime.resume:
+                result_only_samples.append(sample)
+                continue
+            # Batch pass 1: score remaining samples first. This keeps LongCLIP work separate
+            # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
+            try:
+                clause_resolution = resolve_stage1_clauses(sample, method=cfg.method, chunker_runner=chunker_runner)
+                frame_indices = select_sampled_positions(len(sample.frame_names), cfg.method.tsg_stride, cfg.method.tsg_max_samples)
+                qframe_fp = qframe_fingerprint(
+                    sample=sample,
+                    clauses=clause_resolution.clauses,
+                    frame_indices=frame_indices,
+                    method=cfg.method,
+                    scoring_mode=scoring_mode,
+                    scorer_identity=_scorer_identity(scoring_mode, scores_file, cfg),
+                )
+                score_payload = cache.read_json("qframe_scores", qframe_fp, stats=cache_stats, kind="qframe")
+                _append_run_log(
+                    run_log,
+                    "cache_hit" if score_payload and score_payload.get("scores") is not None else "cache_miss",
+                    stage="qframe_scores",
+                    kind="qframe",
+                    key=key,
+                )
+                if score_payload and score_payload.get("scores") is not None:
+                    score_maps = _scores_from_json(score_payload["scores"])
+                else:
+                    score_maps = _score_sample_for_cache(
+                        get_scorer(),
+                        sample=sample,
+                        clauses=clause_resolution.clauses,
+                        frame_indices=frame_indices,
                     )
-                    if full_masks is None:
-                        raise RuntimeError("SAM2 propagation returned no full-video masks")
-                    full_masks = normalize_masks_array(full_masks)
-                    if full_masks is None:
-                        raise RuntimeError("SAM2 propagation returned invalid full-video masks")
-                    np.save(full_mask_path, full_masks)
-                    _write_mask_cache(
-                        cache_dir=full_cache_dir,
-                        mask_name="full_masks.npy",
-                        mask_array=full_masks,
-                        metadata={
-                            "fingerprint": full_fp,
+                    cache.write_json(
+                        "qframe_scores",
+                        qframe_fp,
+                        {
+                            "fingerprint": qframe_fp,
                             "sample_key": key,
-                            "clip_fingerprint": clip_fp,
-                            "clip_indices": clip_indices,
+                            "clauses": clause_resolution.clauses,
+                            "frame_indices": frame_indices,
+                            "scores": _scores_to_json(score_maps),
                         },
-                    )
-                    _append_run_log(run_log, "cache_write", stage="full_masks", kind="full_mask", key=key)
-            else:
-                warnings.append("sam2_disabled")
+                )
+                contexts.append(
+                    {
+                        "sample": sample,
+                        "key": key,
+                        "clauses": clause_resolution.clauses,
+                        "structured_clauses": clause_resolution.structured_clauses,
+                        "clause_source": clause_resolution.clause_source,
+                        "frame_indices": frame_indices,
+                        "score_maps": score_maps,
+                        "qframe_fp": qframe_fp,
+                    },
+                )
+            except Exception as exc:
+                state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                stage1_failed += 1
+                stage2_failed += 1
+        _release_qframe_runtime()
+        release_mllm_chunker_runtime()
 
-            result = StageTwoResult(
-                sample_key=key,
-                backend=cfg.backend.name,
-                stage1_artifact=str((stage1_artifact_dir / artifact_name(key)).relative_to(run_dir)),
-                clip_indices=clip_indices,
-                clip_mask_path=str(clip_mask_path.relative_to(run_dir)),
-                full_mask_path=(str(full_mask_path.relative_to(run_dir)) if full_mask_path else None),
-                prediction_text=prediction_text,
-                warnings=warnings,
+        if result_only_samples:
+            repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
+                samples=result_only_samples,
+                run_dir=run_dir,
+                state=state,
+                metrics_path=metrics_path,
+                gt_resources=gt_resources,
+                run_log=run_log,
             )
-            result.write_json(sample_dir / "result.json")
-            state.record_completed(key)
-            stage2_completed += 1
-            context["full_fp"] = full_fp
-            context["full_mask_path"] = full_mask_path
-            context["warnings"] = warnings
-            full_contexts.append(context)
-        except Exception as exc:
-            state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
-            _append_run_log(
-                run_log,
-                "sample_failed",
-                stage="stage2",
-                key=key,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            stage2_failed += 1
+            stage1_completed += repaired_count + missing_gt_count
+            stage2_completed += repaired_count + missing_gt_count
+            missing_gt += missing_gt_count
 
-    # Batch pass 5: compute or restore all metrics after masks are complete.
-    if cfg.runtime.eval_metrics:
-        for context in full_contexts:
+        # Batch pass 2: build all Stage1 plans from score caches.
+        planned_contexts: list[dict[str, object]] = []
+        for context in contexts:
             sample = context["sample"]
             key = str(context["key"])
-            clip_mask_path = Path(context["clip_mask_path"])
-            full_mask_path = context["full_mask_path"]
-            prediction_path = full_mask_path or clip_mask_path
-            metric_fp = metrics_fingerprint(str(context["full_fp"]), _gt_identity(sample, cfg))
-            metric_payload = cache.read_json("metrics", metric_fp, stats=cache_stats, kind="metrics")
-            _append_run_log(
-                run_log,
-                "cache_hit" if metric_payload and metric_payload.get("metric") else "cache_miss",
-                stage="metrics",
-                kind="metrics",
-                key=key,
-            )
-            if metric_payload and metric_payload.get("metric"):
-                metric = {name: float(value) for name, value in metric_payload["metric"].items()}
-            else:
-                metric = _compute_stage2_metric(
-                    sample=sample,
-                    prediction_path=prediction_path,
-                    gt_resources=gt_resources,
-                )
-                if metric is not None:
+            try:
+                stage1_fp = stage1_fingerprint(str(context["qframe_fp"]), cfg.method)
+                stage1_payload = cache.read_json("stage1_plans", stage1_fp, stats=cache_stats, kind="stage1")
+                if stage1_payload and stage1_payload.get("result"):
+                    stage1_result = StageOneResult.from_dict(stage1_payload["result"])
+                else:
+                    stage1_result = build_stage1_from_scores(
+                        sample=sample,
+                        method=cfg.method,
+                        clauses=list(context["clauses"]),
+                        structured_clauses=list(context["structured_clauses"]),
+                        clause_source=str(context["clause_source"]),
+                        frame_indices=list(context["frame_indices"]),
+                        score_maps=context["score_maps"],
+                    )
                     cache.write_json(
-                        "metrics",
-                        metric_fp,
+                        "stage1_plans",
+                        stage1_fp,
                         {
-                            "fingerprint": metric_fp,
+                            "fingerprint": stage1_fp,
                             "sample_key": key,
-                            "full_mask_fingerprint": str(context["full_fp"]),
-                            "metric": metric,
+                            "qframe_fingerprint": str(context["qframe_fp"]),
+                            "result": stage1_result.to_dict(),
                         },
                     )
-                    _append_run_log(run_log, "cache_write", stage="metrics", kind="metrics", key=key)
-            if metric is None:
-                state.record_skip(key, "missing_gt")
-                missing_gt += 1
-                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
-            else:
-                if key not in state.metrics or not _metric_line_exists(metrics_path, key):
-                    _append_metric(metrics_path, key, sample, metric, prediction_path, run_dir)
-                state.record_metric(key, metric)
-                _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
-    return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+                    _append_run_log(run_log, "cache_write", stage="stage1_plans", kind="stage1", key=key)
+                stage1_result.write_json(stage1_artifact_dir / artifact_name(key))
+                context["stage1_result"] = stage1_result
+                context["stage1_fp"] = stage1_fp
+                planned_contexts.append(context)
+                stage1_completed += 1
+            except Exception as exc:
+                state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                _append_run_log(
+                    run_log,
+                    "sample_failed",
+                    stage="stage1",
+                    key=key,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+                stage1_failed += 1
+                stage2_failed += 1
+
+        clipped_contexts: list[dict[str, object]] = []
+        for context in planned_contexts:
+            sample = context["sample"]
+            key = str(context["key"])
+            sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+            sample_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                stage1_result = context["stage1_result"]
+                stage1_fp = str(context["stage1_fp"])
+                clip_fp = mask_fingerprint("clip_mask", stage1_fp, file_identity(cfg.backend.model_path))
+                clip_cache_dir = cache.dir_path("clip_masks", clip_fp)
+                clip_cache_mask = clip_cache_dir / "clip_masks.npy"
+                clip_cache_result = clip_cache_dir / "result.json"
+                clip_mask_path = sample_dir / "clip_masks.npy"
+                prediction_text = ""
+                clip_indices = list(stage1_result.selected_clip_indices)
+                if _cache_file_available(cache, clip_cache_mask, clip_cache_result, cache_stats, "clip_mask"):
+                    _append_run_log(run_log, "cache_hit", stage="clip_masks", kind="clip_mask", key=key)
+                    copy_or_link(clip_cache_mask, clip_mask_path)
+                    clip_payload = json.loads(clip_cache_result.read_text())
+                    prediction_text = str(clip_payload.get("prediction_text") or "")
+                    clip_indices = [int(item) for item in clip_payload.get("clip_indices", clip_indices)]
+                else:
+                    _append_run_log(run_log, "cache_miss", stage="clip_masks", kind="clip_mask", key=key)
+                    frames = _load_sample_frames(sample)
+                    clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
+                    if not clip_indices:
+                        raise RuntimeError("Stage1 selected no valid clip frames")
+                    clip_frames = [frames[idx] for idx in clip_indices]
+                    prediction = get_segmenter().predict_clip_masks(clip_frames, sample.sentence)
+                    raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
+                    clip_masks = normalize_masks_array(raw_masks)
+                    if clip_masks is None:
+                        raise RuntimeError("Stage2 backend returned invalid clip masks")
+                    np.save(clip_mask_path, clip_masks)
+                    prediction_text = (
+                        str(prediction.get("prediction_text") or prediction.get("prediction") or "")
+                        if isinstance(prediction, dict)
+                        else ""
+                    )
+                    _write_mask_cache(
+                        cache_dir=clip_cache_dir,
+                        mask_name="clip_masks.npy",
+                        mask_array=clip_masks,
+                        metadata={
+                            "fingerprint": clip_fp,
+                            "sample_key": key,
+                            "stage1_fingerprint": stage1_fp,
+                            "clip_indices": clip_indices,
+                            "prediction_text": prediction_text,
+                        },
+                    )
+                    _append_run_log(run_log, "cache_write", stage="clip_masks", kind="clip_mask", key=key)
+                context["clip_fp"] = clip_fp
+                context["clip_indices"] = clip_indices
+                context["clip_mask_path"] = clip_mask_path
+                context["prediction_text"] = prediction_text
+                clipped_contexts.append(context)
+            except Exception as exc:
+                state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                _append_run_log(
+                    run_log,
+                    "sample_failed",
+                    stage="stage2",
+                    key=key,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+                stage2_failed += 1
+        _release_sa2va_runtime()
+
+        full_contexts: list[dict[str, object]] = []
+        for context in clipped_contexts:
+            sample = context["sample"]
+            key = str(context["key"])
+            sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+            try:
+                clip_fp = str(context["clip_fp"])
+                clip_indices = [int(item) for item in context["clip_indices"]]
+                clip_mask_path = Path(context["clip_mask_path"])
+                clip_masks = np.load(clip_mask_path)
+                prediction_text = str(context.get("prediction_text") or "")
+                full_mask_path: Path | None = None
+                warnings: list[str] = []
+                full_fp = clip_fp
+                if cfg.backend.sam2.enabled:
+                    full_fp = mask_fingerprint(
+                        "full_mask",
+                        clip_fp,
+                        {
+                            "config": file_identity(cfg.backend.sam2.config),
+                            "checkpoint": file_identity(cfg.backend.sam2.checkpoint),
+                            "device": cfg.backend.sam2.device,
+                        },
+                    )
+                    full_cache_dir = cache.dir_path("full_masks", full_fp)
+                    full_cache_mask = full_cache_dir / "full_masks.npy"
+                    full_cache_result = full_cache_dir / "result.json"
+                    full_mask_path = sample_dir / "full_masks.npy"
+                    if _cache_file_available(cache, full_cache_mask, full_cache_result, cache_stats, "full_mask"):
+                        _append_run_log(run_log, "cache_hit", stage="full_masks", kind="full_mask", key=key)
+                        copy_or_link(full_cache_mask, full_mask_path)
+                    else:
+                        _append_run_log(run_log, "cache_miss", stage="full_masks", kind="full_mask", key=key)
+                        frames = _load_sample_frames(sample)
+                        full_masks = propagate_with_sam2(
+                            frames=frames,
+                            clip_indices=clip_indices,
+                            clip_masks=clip_masks,
+                            sam2_config=cfg.backend.sam2.config,
+                            sam2_checkpoint=cfg.backend.sam2.checkpoint,
+                            device=cfg.backend.sam2.device,
+                        )
+                        if full_masks is None:
+                            raise RuntimeError("SAM2 propagation returned no full-video masks")
+                        full_masks = normalize_masks_array(full_masks)
+                        if full_masks is None:
+                            raise RuntimeError("SAM2 propagation returned invalid full-video masks")
+                        np.save(full_mask_path, full_masks)
+                        _write_mask_cache(
+                            cache_dir=full_cache_dir,
+                            mask_name="full_masks.npy",
+                            mask_array=full_masks,
+                            metadata={
+                                "fingerprint": full_fp,
+                                "sample_key": key,
+                                "clip_fingerprint": clip_fp,
+                                "clip_indices": clip_indices,
+                            },
+                        )
+                        _append_run_log(run_log, "cache_write", stage="full_masks", kind="full_mask", key=key)
+                else:
+                    warnings.append("sam2_disabled")
+
+                result = StageTwoResult(
+                    sample_key=key,
+                    backend=cfg.backend.name,
+                    stage1_artifact=str((stage1_artifact_dir / artifact_name(key)).relative_to(run_dir)),
+                    clip_indices=clip_indices,
+                    clip_mask_path=str(clip_mask_path.relative_to(run_dir)),
+                    full_mask_path=(str(full_mask_path.relative_to(run_dir)) if full_mask_path else None),
+                    prediction_text=prediction_text,
+                    warnings=warnings,
+                )
+                result.write_json(sample_dir / "result.json")
+                state.record_completed(key)
+                stage2_completed += 1
+                context["full_fp"] = full_fp
+                context["full_mask_path"] = full_mask_path
+                context["warnings"] = warnings
+                full_contexts.append(context)
+            except Exception as exc:
+                state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                _append_run_log(
+                    run_log,
+                    "sample_failed",
+                    stage="stage2",
+                    key=key,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+                stage2_failed += 1
+
+        if cfg.runtime.eval_metrics:
+            for context in full_contexts:
+                sample = context["sample"]
+                key = str(context["key"])
+                clip_mask_path = Path(context["clip_mask_path"])
+                full_mask_path = context["full_mask_path"]
+                prediction_path = full_mask_path or clip_mask_path
+                metric_fp = metrics_fingerprint(str(context["full_fp"]), _gt_identity(sample, cfg))
+                metric_payload = cache.read_json("metrics", metric_fp, stats=cache_stats, kind="metrics")
+                _append_run_log(
+                    run_log,
+                    "cache_hit" if metric_payload and metric_payload.get("metric") else "cache_miss",
+                    stage="metrics",
+                    kind="metrics",
+                    key=key,
+                )
+                if metric_payload and metric_payload.get("metric"):
+                    metric = {name: float(value) for name, value in metric_payload["metric"].items()}
+                else:
+                    metric = _compute_stage2_metric(
+                        sample=sample,
+                        prediction_path=prediction_path,
+                        gt_resources=gt_resources,
+                    )
+                    if metric is not None:
+                        cache.write_json(
+                            "metrics",
+                            metric_fp,
+                            {
+                                "fingerprint": metric_fp,
+                                "sample_key": key,
+                                "full_mask_fingerprint": str(context["full_fp"]),
+                                "metric": metric,
+                            },
+                        )
+                        _append_run_log(run_log, "cache_write", stage="metrics", kind="metrics", key=key)
+                if metric is None:
+                    state.record_skip(key, "missing_gt")
+                    missing_gt += 1
+                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+                else:
+                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
+                        _append_metric(metrics_path, key, sample, metric, prediction_path, run_dir)
+                    state.record_metric(key, metric)
+                    _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
+        return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
+    finally:
+        release_mllm_chunker_runtime()
 
 
 def _cached_stage1_result(

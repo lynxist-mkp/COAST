@@ -186,6 +186,8 @@ def test_qframe_run_fails_fast_when_runtime_is_unavailable(tmp_path: Path) -> No
         "run",
         "--experiment",
         "paper/mevis_v1_main",
+        "--method",
+        "coast_test_no_chunker",
         "--stage",
         "stage1",
         "--scoring-mode",
@@ -200,6 +202,52 @@ def test_qframe_run_fails_fast_when_runtime_is_unavailable(tmp_path: Path) -> No
     assert result.returncode == 2
     assert "Long-CLIP repo is missing" in result.stderr
     assert not (tmp_path / "runs" / "paper_mevis_v1_main" / "qframe").exists()
+
+
+def test_stage1_run_fails_fast_when_mllm_chunker_runtime_is_unavailable(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        (frame_dir / f"{idx:05d}.jpg").write_bytes(b"fake")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits"}},
+                    }
+                }
+            }
+        )
+    )
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(data_root),
+        "COAST_MODEL_ROOT": str(tmp_path / "missing-models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli(
+        "run",
+        "--experiment",
+        "paper/mevis_v1_main",
+        "--stage",
+        "stage1",
+        "--scoring-mode",
+        "fake",
+        "--run-id",
+        "mllm-chunker-preflight",
+        "--ignore-missing-keys",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 2
+    assert "MLLM chunker model is missing" in result.stderr
+    assert not (tmp_path / "runs" / "paper_mevis_v1_main" / "mllm-chunker-preflight").exists()
 
 
 def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(tmp_path: Path) -> None:
@@ -237,6 +285,8 @@ def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(
         "run",
         "--experiment",
         "paper/mevis_v1_main",
+        "--method",
+        "coast_test_no_chunker",
         "--stage",
         "stage1",
         "--run-id",
@@ -249,6 +299,8 @@ def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(
         "run",
         "--experiment",
         "paper/mevis_v1_main",
+        "--method",
+        "coast_test_no_chunker",
         "--stage",
         "stage1",
         "--run-id",
@@ -324,6 +376,8 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -338,6 +392,8 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -506,6 +562,8 @@ def test_stage2_run_reuses_global_cache_for_new_run_id(tmp_path: Path, monkeypat
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -534,6 +592,8 @@ def test_stage2_run_reuses_global_cache_for_new_run_id(tmp_path: Path, monkeypat
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -561,6 +621,8 @@ def test_stage2_run_reuses_global_cache_for_new_run_id(tmp_path: Path, monkeypat
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -588,6 +650,8 @@ def test_stage2_run_reuses_global_cache_for_new_run_id(tmp_path: Path, monkeypat
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -640,6 +704,8 @@ def test_stage2_no_cache_preserves_backend_execution(tmp_path: Path, monkeypatch
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -710,6 +776,8 @@ def test_stage2_retry_mode_failed_retries_only_failed_samples_and_logs(tmp_path:
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -737,6 +805,8 @@ def test_stage2_retry_mode_failed_retries_only_failed_samples_and_logs(tmp_path:
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -818,6 +888,8 @@ def test_stage2_retry_mode_missing_skips_missing_gt_and_retries_incomplete_sampl
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -845,6 +917,8 @@ def test_stage2_retry_mode_missing_skips_missing_gt_and_retries_incomplete_sampl
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -931,6 +1005,8 @@ def test_stage2_cache_executes_in_batch_phases(tmp_path: Path, monkeypatch) -> N
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",
@@ -983,6 +1059,8 @@ def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypat
             "run",
             "--experiment",
             "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
             "--stage",
             "stage2",
             "--run-id",

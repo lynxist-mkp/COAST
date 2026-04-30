@@ -24,6 +24,46 @@ paper/mevis_v1_main + qframe + sa2va + sam2
 
 这条链路已经具备真实 Stage2 执行、批阶段缓存、恢复运行、运行验收和失败分析能力。
 
+## 与 US-TSG 的继承边界
+
+结论：US-TSG 是弃用仓库，COAST 是新的主仓库。COAST 的目标不是机械同步 US-TSG 的全部内容，而是继承其中已经被证明有价值的基础能力和基础功能，再按新仓库的边界做清理、重构和取舍。
+
+当前可以把“继承”理解成三层：
+
+### 已稳定继承
+
+- `coast run` 已经承接了 `QFrame/LongCLIP -> Stage1 选窗 -> Sa2VA clip masks -> SAM2 全视频传播 -> MeViS J/F/J&F` 这条主线。
+- Stage1 已经具备规则拆句、`window_topk`、多子句窗口组搜索、`score`/`uniform` clip 取帧等核心机制。
+- 数据集样本已经统一规范到 `dataset/video/exp_id`，并支持 MeViS / DAVIS17 / YouTubeVOS / ReVOS / Long-RVOS 的配置化入口。
+- 运行产物已经统一到 `config.resolved.yaml`、`selected_keys.txt`、`state.json`、`metrics.jsonl`、`summary.json`、`logs/run.log` 和 `artifacts/`。
+- reports、恢复运行、批阶段缓存和 Web run index 已经围绕这套输出契约成形。
+
+这些内容说明 COAST 已经继承了 US-TSG 最核心的“可复现实验内核”，而不是从零开始的新项目。
+
+### 已保留接口或概念，但尚未完成 COAST 化落地
+
+- `MethodConfig` 保留了 `qframe_use_gumbel`、`qframe_query_aware`、`qframe_multi_res`、`use_mllm_chunker` 等字段，但当前稳定事实只覆盖 `qframe_interp`、`window_topk` 和已验证的主线组合。
+- `configs/backend/` 下已经声明了 `mllm-sam2`、`lisa`、`referdino`、`sam3lite`，但当前 `build_segmenter()` 仍只允许真实执行 `backend=sa2va`。
+- COAST Web 已经有运行列表、状态、失败概览和中英文界面壳层，但还不是 US-TSG `visualize-app` 那种按 sample 深入对照的等价替代物。
+
+这部分不应理解成“同步进度落后”，而应理解成“COAST 还没有把这些旧能力改造成符合新仓库设计的正式能力”。
+
+### 仍未继承，或明确需要重构后再决定是否继承
+
+- MLLM chunker 的结构化拆句、批量拆句和 chunker cache。
+- Sa2VA scorer、MLLM scorer 以及 US-TSG 中更完整的 QFrame 高级选项。
+- wrap-B / `wrap_rvos.py` 这一类“Stage1 选窗 + 外部 RVOS backend + SAM2 传播”的统一对比链路。
+- `paper_suite`、nightly/full validation sweep、fixed-key 成套实验编排与统计汇总。
+- 与 `visualize-app` 对齐的 sample 级 manifest/export 语义。
+
+这里最重要的原则是：
+
+- COAST 只继承 US-TSG 中被验证过、值得长期维护的基础能力。
+- COAST 不继承 US-TSG 的历史脚本堆积、本地路径约定和一次性实验组织方式。
+- 对于仍有价值但设计过重或耦合过深的能力，COAST 应该重写或重构，而不是照搬。
+
+后续统一路线见 [docs/coast_inheritance_roadmap.md](/mnt/csip-500/share/fuyijun/COAST/docs/coast_inheritance_roadmap.md)。
+
 ## 稳定能力
 
 ### 环境与依赖
@@ -179,11 +219,12 @@ J&F = 0.6609841167228466
 
 - GPU 选择仍需人工管理，当前没有内建的调度或资源仲裁能力。
 - `retry-mode missing` 已经显著提速，但 worker 数仍是简单的上限策略，不是机器自适应调优。
-- 当前文档只覆盖已提交能力；Web 观测层仍在规划或局部实现中，不纳入本状态文档的事实区。
+- 当前稳定事实仍然集中在 `qframe + sa2va + sam2` 主线，COAST 还没有把 US-TSG 中其余基础能力重构成同等稳定的正式能力。
+- Web 观测层已经有 run 级壳层，但 sample 级比对、实验导出和 visualize-app 等价联动尚未完成。
 
 高信号下一步：
 
-1. 跑稳完整 `MeViS V1 793-key` 主线，而不是继续堆叠新后端。
-2. 在主线稳定后补更多 scorer/backend/budget 消融实验。
-3. 继续改进修复路径的并发自适应与真实大样本吞吐。
-4. 在不破坏当前 reports 语义的前提下，再推进 Web 观测层。
+1. 先把 `qframe + sa2va + sam2` 主线跑稳到完整 `MeViS V1 793-key`，继续巩固 COAST 当前最可信的核心。
+2. 以 [docs/coast_inheritance_roadmap.md](/mnt/csip-500/share/fuyijun/COAST/docs/coast_inheritance_roadmap.md) 为准，优先继承 US-TSG 中最基础、最通用、最值得长期保留的能力，而不是继续搬运旧仓库表层结构。
+3. 在不破坏 `state.json` / `metrics.jsonl` / `summary.json` / `run.log` 契约的前提下，把 scorer、backend、wrap-B、suite 和 sample 级导出逐步 COAST 化。
+4. 对于历史负担重、耦合深、收益不稳定的旧能力，先做取舍判断，再决定是否进入 COAST。

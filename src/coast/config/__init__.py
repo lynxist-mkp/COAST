@@ -51,6 +51,7 @@ class MethodConfig:
     max_windows_to_eval: int = 12
     order_penalty: float = 0.3
     use_mllm_chunker: bool = True
+    mllm_chunker_model_key: str = "qwen3_vl_4b_instruct"
 
 
 @dataclass(frozen=True)
