@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Callable, Literal
+
+from .i18n import (
+    format_health_summary,
+    get_ui_text,
+    normalize_locale,
+    translate_cache_summary,
+    translate_event_label,
+    translate_failure_kind,
+    translate_issue_message,
+    translate_stage_label,
+)
+
+RunStatusKey = Literal["running", "complete", "incomplete", "issue"]
+PageState = Literal["default", "empty", "no_results"]
+
+_TIME_RANGE_SECONDS = {
+    "24h": 24 * 60 * 60,
+    "72h": 72 * 60 * 60,
+    "7d": 7 * 24 * 60 * 60,
+}
+
+
+@dataclass(frozen=True)
+class NavItem:
+    label: str
+    href: str
+    active: bool = False
+    disabled: bool = False
+
+
+@dataclass(frozen=True)
+class RunSummaryView:
+    status_key: RunStatusKey
+    status_label: str
+    experiment: str
+    run_id: str
+    stage: str
+    backend: str
+    scoring_mode: str
+    j_score: float
+    f_score: float
+    jf_score: float
+    completed_count: int
+    selected_count: int
+    run_path: str = ""
+    metrics_count: int = 0
+    cache_hits: int = 0
+    cache_misses: int = 0
+    missing_gt: int = 0
+    cache_summary: str = ""
+    updated_at: str = ""
+    issues: list[str] = field(default_factory=list)
+    failure_count: int = 0
+    health_summary: str = ""
+    run_dir: str = ""
+    method: str = ""
+    updated_at_ts: float = 0.0
+
+    @property
+    def status_class(self) -> str:
+        return f"status-{self.status_key}"
+
+    @property
+    def issue_count(self) -> int:
+        return len(self.issues or [])
+
+    @property
+    def completion_ratio(self) -> str:
+        return f"{self.completed_count}/{self.selected_count}"
+
+
+@dataclass(frozen=True)
+class RunsFilterState:
+    experiment: str = ""
+    stage: str = ""
+    backend: str = ""
+    scoring_mode: str = ""
+    status: str = ""
+    time_range: str = ""
+    scenario: str = ""
+
+    @property
+    def has_filters(self) -> bool:
+        return any(
+            [
+                self.experiment,
+                self.stage,
+                self.backend,
+                self.scoring_mode,
+                self.status,
+                self.time_range,
+            ]
+        )
+
+
+@dataclass(frozen=True)
+class RunsPageContext:
+    page_title: str
+    nav_items: list[NavItem]
+    filters: RunsFilterState
+    runs: list[RunSummaryView]
+    selected_run: RunSummaryView | None
+    page_state: PageState
+    last_indexed_at: str
+    export_label: str
+    locale: str
+
+
+@dataclass(frozen=True)
+class CountView:
+    label: str
+    value: int
+
+
+@dataclass(frozen=True)
+class StageBoundaryView:
+    stage: str
+    sample_count: int = 0
+    completed: int = 0
+    failed: int = 0
+    missing_gt: int = 0
+
+
+@dataclass(frozen=True)
+class FailureRecordView:
+    sample_key: str
+    stage: str
+    failure_kind: str
+    reason: str
+    error_type: str = ""
+    error_message: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class RunDetailPageContext:
+    page_title: str
+    nav_items: list[NavItem]
+    run: RunSummaryView
+    event_counts: list[CountView]
+    stage_start: list[StageBoundaryView]
+    stage_end: list[StageBoundaryView]
+    failure_counts_by_stage: list[CountView]
+    failure_counts_by_kind: list[CountView]
+    failure_counts_by_reason: list[CountView]
+    failure_counts_by_error_type: list[CountView]
+    failure_records: list[FailureRecordView]
+    last_indexed_at: str
+    export_label: str
+    locale: str
+
+
+def _matches_time_range(run: RunSummaryView, time_range: str) -> bool:
+    seconds = _TIME_RANGE_SECONDS.get(time_range)
+    if seconds is None or seconds <= 0:
+        return True
+    if not run.updated_at_ts:
+        return False
+    from datetime import datetime, timezone
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    return run.updated_at_ts >= now_ts - seconds
+
+
+def _filter_runs(runs: list[RunSummaryView], filters: RunsFilterState) -> list[RunSummaryView]:
+    filtered = [
+        run
+        for run in runs
+        if (not filters.experiment or filters.experiment.lower() in run.experiment.lower())
+        and (not filters.stage or filters.stage.lower() == run.stage.lower())
+        and (not filters.backend or filters.backend.lower() == run.backend.lower())
+        and (not filters.scoring_mode or filters.scoring_mode.lower() == run.scoring_mode.lower())
+        and (not filters.status or filters.status.lower() == run.status_key.lower())
+        and _matches_time_range(run, filters.time_range)
+    ]
+    return filtered
+
+
+def localize_run_summary(run: RunSummaryView, locale: str) -> RunSummaryView:
+    normalized = normalize_locale(locale)
+    ui = get_ui_text(normalized)
+    cache_summary = translate_cache_summary(locale=normalized, hits=run.cache_hits, misses=run.cache_misses)
+    return replace(
+        run,
+        status_label=ui["status_labels"][run.status_key],
+        cache_summary=cache_summary,
+        issues=[translate_issue_message(issue, normalized) for issue in run.issues],
+        health_summary=format_health_summary(
+            locale=normalized,
+            status_key=run.status_key,
+            issues_count=len(run.issues),
+            selected_count=run.selected_count,
+            completed_count=run.completed_count,
+            metrics_count=run.metrics_count,
+            failure_count=run.failure_count,
+            cache_summary=cache_summary,
+        ),
+    )
+
+
+def localize_runs(runs: list[RunSummaryView], locale: str) -> list[RunSummaryView]:
+    return [localize_run_summary(run, locale) for run in runs]
+
+
+def _count_views(
+    counts: dict[str, int],
+    *,
+    locale: str,
+    translate_label: Callable[[str, str], str],
+) -> list[CountView]:
+    items = [CountView(label=translate_label(key, locale), value=int(value)) for key, value in counts.items() if int(value) > 0]
+    return sorted(items, key=lambda item: (-item.value, item.label))
+
+
+def _boundary_views(entries: list[dict[str, object]], *, locale: str) -> list[StageBoundaryView]:
+    views: list[StageBoundaryView] = []
+    for entry in entries:
+        views.append(
+            StageBoundaryView(
+                stage=translate_stage_label(str(entry.get("stage") or "unknown"), locale),
+                sample_count=int(entry.get("sample_count") or 0),
+                completed=int(entry.get("completed") or 0),
+                failed=int(entry.get("failed") or 0),
+                missing_gt=int(entry.get("missing_gt") or 0),
+            )
+        )
+    return views
+
+
+def _failure_record_views(records: list[dict[str, object]], *, locale: str) -> list[FailureRecordView]:
+    views: list[FailureRecordView] = []
+    for record in records:
+        views.append(
+            FailureRecordView(
+                sample_key=str(record.get("sample_key") or ""),
+                stage=translate_stage_label(str(record.get("stage") or "unknown"), locale),
+                failure_kind=translate_failure_kind(str(record.get("failure_kind") or "other"), locale),
+                reason=str(record.get("reason") or ""),
+                error_type=str(record.get("error_type") or ""),
+                error_message=str(record.get("error_message") or ""),
+                source=str(record.get("source") or ""),
+            )
+        )
+    return views
+
+
+def build_run_detail_page_context(
+    *,
+    run: RunSummaryView,
+    report: dict[str, object],
+    failure_report: dict[str, object],
+    last_indexed_at: str,
+    locale: str = "zh",
+) -> RunDetailPageContext:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    nav_items = [
+        NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["run_detail"], href=f"/runs/{run.run_path}?lang={normalized_locale}", active=True),
+        NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["failures"], href="#failure-summary"),
+        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+    ]
+    log = dict(report.get("log") or {})
+    event_counts = _count_views(
+        dict(log.get("event_counts") or {}),
+        locale=normalized_locale,
+        translate_label=translate_event_label,
+    )
+    counts = dict(failure_report.get("counts") or {})
+    return RunDetailPageContext(
+        page_title=ui["detail"]["page_title"],
+        nav_items=nav_items,
+        run=run,
+        event_counts=event_counts,
+        stage_start=_boundary_views(list(log.get("stage_start") or []), locale=normalized_locale),
+        stage_end=_boundary_views(list(log.get("stage_end") or []), locale=normalized_locale),
+        failure_counts_by_stage=_count_views(
+            dict(counts.get("by_stage") or {}),
+            locale=normalized_locale,
+            translate_label=translate_stage_label,
+        ),
+        failure_counts_by_kind=_count_views(
+            dict(counts.get("by_failure_kind") or {}),
+            locale=normalized_locale,
+            translate_label=translate_failure_kind,
+        ),
+        failure_counts_by_reason=_count_views(
+            dict(counts.get("by_reason") or {}),
+            locale=normalized_locale,
+            translate_label=lambda key, _locale: key,
+        ),
+        failure_counts_by_error_type=_count_views(
+            dict(counts.get("by_error_type") or {}),
+            locale=normalized_locale,
+            translate_label=lambda key, _locale: key,
+        ),
+        failure_records=_failure_record_views(list(failure_report.get("records") or [])[:5], locale=normalized_locale),
+        last_indexed_at=last_indexed_at,
+        export_label=ui["topbar"]["export_summary"],
+        locale=normalized_locale,
+    )
+
+
+def build_runs_page_context(
+    *,
+    runs: list[RunSummaryView] | None = None,
+    last_indexed_at: str = "No index available yet",
+    locale: str = "zh",
+    experiment: str = "",
+    stage: str = "",
+    backend: str = "",
+    scoring_mode: str = "",
+    status: str = "",
+    time_range: str = "",
+    scenario: str = "",
+    selected_run_id: str = "",
+) -> RunsPageContext:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    filters = RunsFilterState(
+        experiment=experiment.strip(),
+        stage=stage.strip(),
+        backend=backend.strip(),
+        scoring_mode=scoring_mode.strip(),
+        status=status.strip(),
+        time_range=time_range.strip(),
+        scenario=scenario.strip(),
+    )
+    nav_items = [
+        NavItem(label=ui["nav"]["runs"], href="/runs", active=True),
+        NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["failures"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+    ]
+
+    if filters.scenario == "empty":
+        return RunsPageContext(
+            page_title=ui["page_title"],
+            nav_items=nav_items,
+            filters=filters,
+            runs=[],
+            selected_run=None,
+            page_state="empty",
+            last_indexed_at=last_indexed_at,
+            export_label=ui["topbar"]["export_summary"],
+            locale=normalized_locale,
+        )
+
+    source_runs = list(runs or [])
+    filtered_runs = _filter_runs(source_runs, filters)
+    page_state: PageState = "default"
+    if not source_runs:
+        page_state = "empty"
+    elif not filtered_runs:
+        page_state = "no_results"
+
+    selected_run = None
+    if filtered_runs:
+        selected_run = next((run for run in filtered_runs if run.run_id == selected_run_id), filtered_runs[0])
+
+    return RunsPageContext(
+        page_title=ui["page_title"],
+        nav_items=nav_items,
+        filters=filters,
+        runs=filtered_runs,
+        selected_run=selected_run,
+        page_state=page_state,
+        last_indexed_at=last_indexed_at,
+        export_label=ui["topbar"]["export_summary"],
+        locale=normalized_locale,
+    )

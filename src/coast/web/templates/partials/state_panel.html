@@ -1,0 +1,11 @@
+<section class="panel state-panel" aria-live="polite">
+  {% if variant == "empty" %}
+    <h3>{{ ui.states.empty_title }}</h3>
+    <p>{{ ui.states.empty_body }}</p>
+    <a class="inline-link" href="#">{{ ui.states.empty_action }}</a>
+  {% else %}
+    <h3>{{ ui.states.no_results_title }}</h3>
+    <p>{{ ui.states.no_results_body }}</p>
+    <a class="inline-link" href="/runs?lang={{ locale }}">{{ ui.states.no_results_action }}</a>
+  {% endif %}
+</section>
