@@ -90,6 +90,33 @@ class SQLiteReviewStore:
             updated_at=str(row["updated_at"] or ""),
         )
 
+    def list_records(self) -> list[ReviewRecord]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT run_path, sample_key, review_status, tags_json, note,
+                       bookmarked, queued_for_review, updated_at
+                FROM review_records
+                ORDER BY updated_at DESC, run_path, sample_key
+                """
+            ).fetchall()
+        return [
+            ReviewRecord(
+                run_path=str(row["run_path"]),
+                sample_key=str(row["sample_key"]),
+                review_status=str(row["review_status"] or DEFAULT_REVIEW_STATUS),
+                tags=list(json.loads(row["tags_json"] or "[]")),
+                note=str(row["note"] or ""),
+                bookmarked=bool(row["bookmarked"]),
+                queued_for_review=bool(row["queued_for_review"]),
+                updated_at=str(row["updated_at"] or ""),
+            )
+            for row in rows
+        ]
+
+    def record_map(self) -> dict[tuple[str, str], ReviewRecord]:
+        return {(record.run_path, record.sample_key): record for record in self.list_records()}
+
     def upsert(
         self,
         *,

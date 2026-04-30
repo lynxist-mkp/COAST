@@ -22,6 +22,7 @@ from .viewmodels import (
     SampleReviewPreview,
     build_compare_page_context,
     build_failures_page_context,
+    build_reviews_page_context,
     build_run_detail_page_context,
     build_runs_page_context,
     build_sample_review_page_context,
@@ -198,6 +199,50 @@ async def compare_index(
     return request.app.state.templates.TemplateResponse(
         request,
         "compare/index.html",
+        {
+            "page": context,
+            "ui": ui,
+            "locale": locale,
+        },
+    )
+
+
+@router.get("/reviews", response_class=HTMLResponse)
+async def reviews_index(
+    request: Request,
+    run_path: str = "",
+    review_status: str = "",
+    queued_for_review: str = "",
+    bookmarked: str = "",
+    tag: str = "",
+    q: str = "",
+    page: int = 1,
+    page_size: int = 50,
+    lang: str = "",
+) -> HTMLResponse:
+    locale = _current_locale(request, lang)
+    ui = get_ui_text(locale)
+    service = getattr(request.app.state, "web_index_service", None)
+    snapshot = service.current_snapshot() if service is not None else None
+    review_store = getattr(request.app.state, "review_store", None)
+    context = build_reviews_page_context(
+        runs=snapshot.runs if snapshot is not None else [],
+        samples=snapshot.samples if snapshot is not None else [],
+        review_records=review_store.list_records() if review_store is not None else [],
+        last_indexed_at=snapshot.display_label(locale) if snapshot is not None else ui["snapshot"]["no_index"],
+        locale=locale,
+        run_path=run_path,
+        review_status=review_status,
+        queued_for_review=queued_for_review,
+        bookmarked=bookmarked,
+        tag=tag,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "reviews/index.html",
         {
             "page": context,
             "ui": ui,

@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="page-grid">
+    <section class="panel" aria-labelledby="filter-reviews">
+      <div class="panel__header">
+        <div>
+          <h2 id="filter-reviews">{{ ui.reviews_page.filters_title }}</h2>
+          <p class="muted">{{ ui.reviews_page.description }}</p>
+        </div>
+        {% if page.default_view_notice %}
+          <p class="muted">{{ page.default_view_notice }}</p>
+        {% endif %}
+      </div>
+      <form class="filters-grid" method="get" action="/reviews">
+        <input type="hidden" name="lang" value="{{ locale }}">
+        <label>
+          {{ ui.reviews_page.run }}
+          <select name="run_path">
+            <option value="">{{ ui.filters.all }}</option>
+            {% for option in page.run_options %}
+              <option value="{{ option.value }}" {% if page.filters.run_path == option.value %}selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          {{ ui.reviews_page.review_status }}
+          <select name="review_status">
+            <option value="">{{ ui.filters.all }}</option>
+            {% for option in ["待审查", "已审查", "待复查"] %}
+              <option value="{{ option }}" {% if page.filters.review_status == option %}selected{% endif %}>{{ option }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          {{ ui.reviews_page.queued_for_review }}
+          <select name="queued_for_review">
+            <option value="">{{ ui.filters.all }}</option>
+            <option value="true" {% if page.filters.queued_for_review == "true" %}selected{% endif %}>{{ ui.reviews_page.yes }}</option>
+            <option value="false" {% if page.filters.queued_for_review == "false" %}selected{% endif %}>{{ ui.reviews_page.no }}</option>
+          </select>
+        </label>
+        <label>
+          {{ ui.reviews_page.bookmarked }}
+          <select name="bookmarked">
+            <option value="">{{ ui.filters.all }}</option>
+            <option value="true" {% if page.filters.bookmarked == "true" %}selected{% endif %}>{{ ui.reviews_page.yes }}</option>
+            <option value="false" {% if page.filters.bookmarked == "false" %}selected{% endif %}>{{ ui.reviews_page.no }}</option>
+          </select>
+        </label>
+        <label>
+          {{ ui.reviews_page.tag }}
+          <input type="text" name="tag" value="{{ page.filters.tag }}">
+        </label>
+        <label>
+          {{ ui.reviews_page.search }}
+          <input type="text" name="q" value="{{ page.filters.q }}">
+        </label>
+        <label>
+          page_size
+          <select name="page_size">
+            {% for option in [20, 50, 100] %}
+              <option value="{{ option }}" {% if page.filters.page_size == option %}selected{% endif %}>{{ option }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="action-button">{{ ui.reviews_page.title }}</button>
+      </form>
+    </section>
+
+    {% if page.page_state == "empty" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.reviews_page.empty_title }}</h3>
+        <p>{{ ui.reviews_page.empty_body }}</p>
+      </section>
+    {% elif page.page_state == "no_results" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.reviews_page.no_results_title }}</h3>
+        <p>{{ ui.reviews_page.no_results_body }}</p>
+      </section>
+    {% else %}
+      <div class="content-grid">
+        <aside class="panel summary-panel">
+          <div class="panel__header" style="padding: 0 0 1rem;">
+            <div>
+              <h3>{{ ui.reviews_page.summary_title }}</h3>
+              <p>{{ ui.reviews_page.pagination.format(page=page.pagination.page, count=page.pagination.total_count) }}</p>
+            </div>
+          </div>
+          <dl class="summary-list">
+            <div><dt>{{ ui.reviews_page.results_count }}</dt><dd>{{ page.total_count }}</dd></div>
+            <div><dt>{{ ui.reviews_page.queued_count }}</dt><dd>{{ page.queued_count }}</dd></div>
+            <div><dt>{{ ui.reviews_page.bookmarked_count }}</dt><dd>{{ page.bookmarked_count }}</dd></div>
+          </dl>
+          <div class="detail-group">
+            <h4>{{ ui.reviews_page.distribution_title }}</h4>
+            <dl class="summary-list">
+              {% for item in page.review_status_counts %}
+                <div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
+              {% else %}
+                <div><dt>—</dt><dd>0</dd></div>
+              {% endfor %}
+            </dl>
+          </div>
+          <div class="detail-actions">
+            {% if page.pagination.previous_href %}
+              <a class="inline-link" href="{{ page.pagination.previous_href }}">{{ ui.reviews_page.prev_page }}</a>
+            {% endif %}
+            {% if page.pagination.next_href %}
+              <a class="inline-link" href="{{ page.pagination.next_href }}">{{ ui.reviews_page.next_page }}</a>
+            {% endif %}
+          </div>
+        </aside>
+
+        <section class="panel">
+          <div class="panel__header">
+            <div>
+              <h3>{{ ui.reviews_page.records_title }}</h3>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>{{ ui.reviews_page.run }}</th>
+                  <th>{{ ui.reviews_page.sample_key }}</th>
+                  <th>{{ ui.reviews_page.dataset }}</th>
+                  <th>{{ ui.reviews_page.video }}</th>
+                  <th>{{ ui.reviews_page.exp_id }}</th>
+                  <th>{{ ui.reviews_page.sentence }}</th>
+                  <th>{{ ui.reviews_page.review_status }}</th>
+                  <th>{{ ui.reviews_page.bookmarked }}</th>
+                  <th>{{ ui.reviews_page.queued_for_review }}</th>
+                  <th>{{ ui.reviews_page.tags }}</th>
+                  <th>{{ ui.reviews_page.updated_at }}</th>
+                  <th>{{ ui.reviews_page.has_failure }}</th>
+                  <th>{{ ui.reviews_page.has_metrics }}</th>
+                  <th>{{ ui.reviews_page.action }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for record in page.records %}
+                  <tr>
+                    <td>
+                      <div class="metric-stack">
+                        <strong>{{ record.run_id }}</strong>
+                        <span>{{ record.experiment }}</span>
+                      </div>
+                    </td>
+                    <td class="mono">{{ record.sample_key }}</td>
+                    <td>{{ record.dataset }}</td>
+                    <td>{{ record.video }}</td>
+                    <td>{{ record.exp_id }}</td>
+                    <td>{{ record.sentence }}</td>
+                    <td>{{ record.review_status }}</td>
+                    <td>{{ ui.reviews_page.yes if record.bookmarked else ui.reviews_page.no }}</td>
+                    <td>{{ ui.reviews_page.yes if record.queued_for_review else ui.reviews_page.no }}</td>
+                    <td>{{ ", ".join(record.tags) if record.tags else "—" }}</td>
+                    <td>{{ record.updated_at or "—" }}</td>
+                    <td>{{ ui.reviews_page.yes if record.has_failure else ui.reviews_page.no }}</td>
+                    <td>{{ ui.reviews_page.yes if record.has_metrics else ui.reviews_page.no }}</td>
+                    <td><a class="inline-link" href="{{ record.sample_review_href }}">{{ ui.reviews_page.open_sample_review }}</a></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

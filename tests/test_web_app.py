@@ -257,6 +257,24 @@ def _build_sample_app(tmp_path: Path, *, with_runs: bool = True):
                 {"ts": "2026-04-29T06:00:01+00:00", "event": "stage_start", "stage": "stage2", "sample_count": 2},
                 {"ts": "2026-04-29T06:00:02+00:00", "event": "sample_completed", "stage": "stage2", "key": "mevis/vid1/0"},
             ],
+            samples=[
+                {
+                    "key": "mevis/vid1/0",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "0",
+                    "frame_dir": str(frame_root),
+                    "sentence": "cat near the bench",
+                },
+                {
+                    "key": "mevis/vid1/1",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "1",
+                    "frame_dir": str(frame_root),
+                    "sentence": "bird on the bench",
+                },
+            ],
         )
         _build_run(
             output_root / "paper/mevis_v1_main" / "window_gap4_0427",
@@ -274,6 +292,24 @@ def _build_sample_app(tmp_path: Path, *, with_runs: bool = True):
             log_entries=[
                 {"ts": "2026-04-29T05:00:00+00:00", "event": "run_start", "stage": "stage2"},
                 {"ts": "2026-04-29T05:00:01+00:00", "event": "stage_start", "stage": "stage2", "sample_count": 2},
+            ],
+            samples=[
+                {
+                    "key": "mevis/vid1/0",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "0",
+                    "frame_dir": str(frame_root),
+                    "sentence": "window candidate zero",
+                },
+                {
+                    "key": "mevis/vid1/1",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "1",
+                    "frame_dir": str(frame_root),
+                    "sentence": "window candidate one",
+                },
             ],
         )
         _build_run(
@@ -308,6 +344,32 @@ def _build_sample_app(tmp_path: Path, *, with_runs: bool = True):
                 {"ts": "2026-04-29T06:01:01+00:00", "event": "sample_failed", "stage": "stage2", "key": "mevis/vid1/2", "error_type": "ValueError", "error_message": "mask invalid"},
                 {"ts": "2026-04-29T06:01:02+00:00", "event": "stage_end", "stage": "stage2", "completed": 2, "failed": 1, "missing_gt": 0},
             ],
+            samples=[
+                {
+                    "key": "mevis/vid1/0",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "0",
+                    "frame_dir": str(frame_root),
+                    "sentence": "repair candidate zero",
+                },
+                {
+                    "key": "mevis/vid1/1",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "1",
+                    "frame_dir": str(frame_root),
+                    "sentence": "repair candidate one",
+                },
+                {
+                    "key": "mevis/vid1/2",
+                    "dataset": "mevis",
+                    "video": "vid1",
+                    "exp_id": "2",
+                    "frame_dir": str(frame_root),
+                    "sentence": "repair candidate two",
+                },
+            ],
         )
     return output_root, cache_root
 
@@ -324,6 +386,7 @@ def test_create_app_serves_runs_index(tmp_path: Path) -> None:
     assert "运行详情" in response.text
     assert "对比" in response.text
     assert "失败" in response.text
+    assert "审查列表" in response.text
     assert "样例审查" in response.text
     assert 'lang="zh-CN"' in response.text
     assert "中文" in response.text
@@ -728,6 +791,107 @@ def test_sample_review_can_persist_review_data(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert "looks stable" in response.text
     assert 'option value="已审查" selected' in response.text
+
+
+def test_reviews_page_renders_all_samples_when_queue_is_empty(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews")
+
+    assert response.status_code == 200
+    assert "审查列表" in response.text
+    assert "当前没有复查队列，已回退为全部样例视图。" in response.text
+    assert "person near the bench" in response.text
+    assert "repair candidate two" in response.text
+    assert "打开样例审查" in response.text
+
+
+def test_reviews_page_defaults_to_queue_when_review_queue_exists(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+    client.app.state.review_store.upsert(
+        run_path="paper/mevis_v1_main/repair_retry_0426",
+        sample_key="mevis/vid1/2",
+        review_status="待复查",
+        tags=["urgent"],
+        note="queue first",
+        bookmarked=False,
+        queued_for_review=True,
+    )
+
+    response = client.get("/reviews")
+
+    assert response.status_code == 200
+    assert "当前默认视图：复查队列。" in response.text
+    assert "repair candidate two" in response.text
+    assert "person near the bench" not in response.text
+
+
+def test_reviews_page_can_render_english_locale(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews?lang=en")
+
+    assert response.status_code == 200
+    assert "Reviews" in response.text
+    assert "No queued samples were found, so this view falls back to all indexed samples." in response.text
+
+
+def test_reviews_page_supports_filters_and_query_search(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+    client.app.state.review_store.upsert(
+        run_path="paper/mevis_v1_main/stage2_eval_0428",
+        sample_key="mevis/vid1/0",
+        review_status="已审查",
+        tags=["alpha", "focus"],
+        note="done",
+        bookmarked=True,
+        queued_for_review=False,
+    )
+
+    response = client.get(
+        "/reviews?run_path=paper/mevis_v1_main/stage2_eval_0428&review_status=已审查&bookmarked=true&tag=focus&q=person"
+    )
+
+    assert response.status_code == 200
+    assert "person near the bench" in response.text
+    assert "dog beside the bench" not in response.text
+    assert "repair candidate two" not in response.text
+
+
+def test_reviews_page_supports_pagination(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews?page=2&page_size=2")
+
+    assert response.status_code == 200
+    assert "第 2 页 / 共 9 个样例" in response.text
+    assert response.text.count("打开样例审查") == 2
+
+
+def test_reviews_page_renders_empty_state_when_no_samples_exist(tmp_path: Path) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews")
+
+    assert response.status_code == 200
+    assert "暂无可审查样例。" in response.text
+
+
+def test_reviews_page_renders_no_results_state_when_filters_exclude_all_samples(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/reviews?q=not-found&review_status=已审查")
+
+    assert response.status_code == 200
+    assert "没有样例符合当前筛选条件。" in response.text
 
 
 def test_cli_parser_accepts_web_subcommand() -> None:

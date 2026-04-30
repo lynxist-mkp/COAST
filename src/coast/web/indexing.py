@@ -13,8 +13,9 @@ from typing import Any, Iterable
 from coast.reports.failures import collect_failure_records
 from coast.reports.run_validation import load_run_bundle, summarize_state_metrics, validate_run_bundle
 
+from .sample_review import load_samples_csv
 from .i18n import DEFAULT_LOCALE, format_snapshot_label
-from .viewmodels import FailureIndexRecord, RunStatusKey, RunSummaryView
+from .viewmodels import FailureIndexRecord, RunStatusKey, RunSummaryView, SampleIndexRecord
 
 _STATUS_LABELS: dict[RunStatusKey, str] = {
     "running": "运行中",
@@ -242,13 +243,14 @@ class RunIndexSnapshot:
     generated_at_ts: float
     runs: list[RunSummaryView]
     failures: list[FailureIndexRecord]
+    samples: list[SampleIndexRecord]
 
     def display_label(self, locale: str = DEFAULT_LOCALE) -> str:
         return format_snapshot_label(locale=locale, count=len(self.runs), generated_at=self.generated_at)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "version": 2,
+            "version": 3,
             "output_root": self.output_root,
             "generated_at": self.generated_at,
             "generated_at_ts": self.generated_at_ts,
@@ -300,11 +302,29 @@ class RunIndexSnapshot:
                 }
                 for record in self.failures
             ],
+            "samples": [
+                {
+                    "run_path": sample.run_path,
+                    "run_id": sample.run_id,
+                    "experiment": sample.experiment,
+                    "run_dir": sample.run_dir,
+                    "sample_key": sample.sample_key,
+                    "dataset": sample.dataset,
+                    "video": sample.video,
+                    "exp_id": sample.exp_id,
+                    "sentence": sample.sentence,
+                    "sample_order": sample.sample_order,
+                    "run_updated_at_ts": sample.run_updated_at_ts,
+                    "has_metrics": sample.has_metrics,
+                    "has_failure": sample.has_failure,
+                }
+                for sample in self.samples
+            ],
         }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "RunIndexSnapshot":
-        if payload.get("version") != 2:
+        if payload.get("version") != 3:
             raise ValueError("Unsupported snapshot version")
         runs = [
             RunSummaryView(
@@ -357,12 +377,34 @@ class RunIndexSnapshot:
             )
             for item in failure_items
         ]
+        sample_items = payload.get("samples")
+        if not isinstance(sample_items, list):
+            raise ValueError("Snapshot is missing sample index")
+        samples = [
+            SampleIndexRecord(
+                run_path=str(item.get("run_path") or ""),
+                run_id=str(item.get("run_id") or ""),
+                experiment=str(item.get("experiment") or ""),
+                run_dir=str(item.get("run_dir") or ""),
+                sample_key=str(item.get("sample_key") or ""),
+                dataset=str(item.get("dataset") or ""),
+                video=str(item.get("video") or ""),
+                exp_id=str(item.get("exp_id") or ""),
+                sentence=str(item.get("sentence") or ""),
+                sample_order=int(item.get("sample_order") or 0),
+                run_updated_at_ts=float(item.get("run_updated_at_ts") or 0.0),
+                has_metrics=bool(item.get("has_metrics")),
+                has_failure=bool(item.get("has_failure")),
+            )
+            for item in sample_items
+        ]
         return cls(
             output_root=payload.get("output_root"),
             generated_at=str(payload.get("generated_at") or ""),
             generated_at_ts=float(payload.get("generated_at_ts") or 0.0),
             runs=runs,
             failures=failures,
+            samples=samples,
         )
 
 
@@ -412,6 +454,7 @@ class WebRunIndexService:
             generated_at_ts=now.timestamp(),
             runs=[],
             failures=[],
+            samples=[],
         )
 
     def _discover_run_dirs(self) -> Iterable[Path]:
@@ -431,10 +474,16 @@ class WebRunIndexService:
             return self._empty_snapshot()
         runs: list[RunSummaryView] = []
         failures: list[FailureIndexRecord] = []
+        samples: list[SampleIndexRecord] = []
         for run_dir in self._discover_run_dirs():
             run = _build_view(run_dir, output_root=self.output_root)
             runs.append(run)
             failure_report = collect_failure_records(run_dir)
+            sample_keys_with_failures = {
+                str(record.get("sample_key") or "")
+                for record in failure_report.get("records") or []
+                if str(record.get("sample_key") or "")
+            }
             for record in failure_report.get("records") or []:
                 failures.append(
                     FailureIndexRecord(
@@ -453,7 +502,32 @@ class WebRunIndexService:
                         source=str(record.get("source") or ""),
                     )
                 )
+            bundle = load_run_bundle(run_dir)
+            metric_keys = {
+                str(item.get("sample_key") or "")
+                for item in bundle.metrics_lines
+                if str(item.get("sample_key") or "")
+            }
+            for sample_order, sample in enumerate(load_samples_csv(run_dir)):
+                samples.append(
+                    SampleIndexRecord(
+                        run_path=run.run_path,
+                        run_id=run.run_id,
+                        experiment=run.experiment,
+                        run_dir=run.run_dir,
+                        sample_key=sample.sample_key,
+                        dataset=sample.dataset,
+                        video=sample.video,
+                        exp_id=sample.exp_id,
+                        sentence=sample.sentence,
+                        sample_order=sample_order,
+                        run_updated_at_ts=run.updated_at_ts,
+                        has_metrics=sample.sample_key in metric_keys,
+                        has_failure=sample.sample_key in sample_keys_with_failures,
+                    )
+                )
         failures.sort(key=lambda item: (-item.updated_at_ts, item.sample_key, item.run_path))
+        samples.sort(key=lambda item: (-item.run_updated_at_ts, item.run_path, item.sample_order))
         now = datetime.now(timezone.utc)
         return RunIndexSnapshot(
             output_root=str(self.output_root),
@@ -461,6 +535,7 @@ class WebRunIndexService:
             generated_at_ts=now.timestamp(),
             runs=runs,
             failures=failures,
+            samples=samples,
         )
 
     def _write_snapshot(self, snapshot: RunIndexSnapshot) -> None:

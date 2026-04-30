@@ -60,6 +60,24 @@ def _write_summary(run_dir: Path, summary: dict[str, object]) -> None:
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
 
 
+def _write_samples_csv(run_dir: Path, rows: list[dict[str, str]]) -> None:
+    lines = ["key,dataset,video,exp_id,frame_dir,sentence"]
+    for row in rows:
+        lines.append(
+            ",".join(
+                [
+                    row["key"],
+                    row["dataset"],
+                    row["video"],
+                    row["exp_id"],
+                    row["frame_dir"],
+                    json.dumps(row["sentence"], ensure_ascii=False),
+                ]
+            )
+        )
+    (run_dir / "samples.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def _build_run(
     run_dir: Path,
     *,
@@ -68,6 +86,7 @@ def _build_run(
     metrics: dict[str, dict[str, float]],
     skips: dict[str, str] | None = None,
     log_entries: list[dict[str, object]] | None = None,
+    samples: list[dict[str, str]] | None = None,
 ) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     _write_state(run_dir, selected=selected, metrics=metrics, skips=skips)
@@ -75,6 +94,8 @@ def _build_run(
         _write_metrics_jsonl(run_dir, metrics)
     if log_entries:
         _write_run_log(run_dir, log_entries)
+    if samples:
+        _write_samples_csv(run_dir, samples)
     _write_summary(run_dir, summary)
 
 
@@ -186,6 +207,52 @@ def test_index_service_indexes_global_failure_records(tmp_path: Path) -> None:
     assert snapshot.failures[0].error_message == "mask invalid"
 
 
+def test_index_service_indexes_sample_summary_records(tmp_path: Path) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    frame_root = tmp_path / "frames" / "mevis" / "vid1"
+    frame_root.mkdir(parents=True, exist_ok=True)
+    run_dir = output_root / "paper/mevis_v1_main" / "repair_retry_0426"
+    _build_run(
+        run_dir,
+        summary={
+            "count": 3,
+            "execution_count": 3,
+            "stage": "stage2",
+            "stage2_completed": 2,
+            "stage2_failed": 1,
+            "metrics_count": 2,
+            "missing_gt": 0,
+        },
+        selected=["mevis/vid1/0", "mevis/vid1/1", "mevis/vid1/2"],
+        metrics={
+            "mevis/vid1/0": {"J": 0.2, "F": 0.3, "J&F": 0.25},
+            "mevis/vid1/1": {"J": 0.3, "F": 0.4, "J&F": 0.35},
+        },
+        skips={"mevis/vid1/2": "stage2_failed:ValueError:mask invalid"},
+        log_entries=[
+            {"ts": "2026-04-29T06:01:01+00:00", "event": "sample_failed", "stage": "stage2", "key": "mevis/vid1/2", "error_type": "ValueError", "error_message": "mask invalid"},
+        ],
+        samples=[
+            {"key": "mevis/vid1/0", "dataset": "mevis", "video": "vid1", "exp_id": "0", "frame_dir": str(frame_root), "sentence": "person near the bench"},
+            {"key": "mevis/vid1/1", "dataset": "mevis", "video": "vid1", "exp_id": "1", "frame_dir": str(frame_root), "sentence": "dog beside the bench"},
+            {"key": "mevis/vid1/2", "dataset": "mevis", "video": "vid1", "exp_id": "2", "frame_dir": str(frame_root), "sentence": "runner near the bench"},
+        ],
+    )
+
+    service = WebRunIndexService(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=3600)
+    snapshot = service.refresh()
+
+    assert len(snapshot.samples) == 3
+    assert snapshot.samples[0].sample_key == "mevis/vid1/0"
+    assert snapshot.samples[0].sample_order == 0
+    assert snapshot.samples[0].has_metrics is True
+    assert snapshot.samples[0].has_failure is False
+    assert snapshot.samples[2].sample_key == "mevis/vid1/2"
+    assert snapshot.samples[2].has_metrics is False
+    assert snapshot.samples[2].has_failure is True
+
+
 def test_index_service_rebuilds_when_cached_snapshot_lacks_failure_index(tmp_path: Path, monkeypatch) -> None:
     output_root = tmp_path / "runs"
     cache_root = tmp_path / "cache"
@@ -231,6 +298,54 @@ def test_index_service_rebuilds_when_cached_snapshot_lacks_failure_index(tmp_pat
 
     assert calls["count"] == 1
     assert len(snapshot.failures) == 1
+
+
+def test_index_service_rebuilds_when_cached_snapshot_lacks_sample_index(tmp_path: Path, monkeypatch) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    frame_root = tmp_path / "frames" / "mevis" / "vid1"
+    frame_root.mkdir(parents=True, exist_ok=True)
+    run_dir = output_root / "paper/mevis_v1_main" / "stage2_eval_0428"
+    _build_run(
+        run_dir,
+        summary={
+            "count": 1,
+            "execution_count": 1,
+            "stage": "stage2",
+            "stage2_completed": 1,
+            "stage2_failed": 0,
+            "metrics_count": 1,
+            "missing_gt": 0,
+        },
+        selected=["mevis/vid1/0"],
+        metrics={"mevis/vid1/0": {"J": 0.2, "F": 0.3, "J&F": 0.25}},
+        log_entries=[
+            {"ts": "2026-04-29T06:01:01+00:00", "event": "sample_completed", "stage": "stage2", "key": "mevis/vid1/0"},
+        ],
+        samples=[
+            {"key": "mevis/vid1/0", "dataset": "mevis", "video": "vid1", "exp_id": "0", "frame_dir": str(frame_root), "sentence": "person near the bench"},
+        ],
+    )
+
+    service = WebRunIndexService(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=3600)
+    fresh = service.refresh()
+    payload = fresh.to_dict()
+    payload.pop("samples", None)
+    service.cache_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+
+    rebuilt = WebRunIndexService(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=3600)
+    calls = {"count": 0}
+    original = rebuilt._build_snapshot
+
+    def wrapped():
+        calls["count"] += 1
+        return original()
+
+    monkeypatch.setattr(rebuilt, "_build_snapshot", wrapped)
+    snapshot = rebuilt.initialize()
+
+    assert calls["count"] == 1
+    assert len(snapshot.samples) == 1
 
 
 def test_index_service_defaults_to_mainline_output_root_when_env_missing(monkeypatch, tmp_path: Path) -> None:

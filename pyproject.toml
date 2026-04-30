@@ -54,6 +54,7 @@ include = ["coast", "coast.*", "third_parts", "third_parts.*"]
     "web/templates/compare/*.html",
     "web/templates/failures/*.html",
     "web/templates/partials/*.html",
+    "web/templates/reviews/*.html",
     "web/templates/runs/*.html",
     "web/templates/sample_review/*.html",
 ]

@@ -92,6 +92,23 @@ class FailureIndexRecord:
 
 
 @dataclass(frozen=True)
+class SampleIndexRecord:
+    run_path: str
+    run_id: str
+    experiment: str
+    run_dir: str
+    sample_key: str
+    dataset: str
+    video: str
+    exp_id: str
+    sentence: str
+    sample_order: int
+    run_updated_at_ts: float
+    has_metrics: bool
+    has_failure: bool
+
+
+@dataclass(frozen=True)
 class RunsFilterState:
     experiment: str = ""
     stage: str = ""
@@ -236,6 +253,74 @@ class ComparePageContext:
     selected_runs: list[RunSummaryView]
     rows: list[CompareRow]
     warnings: list[str]
+    page_state: PageState
+    last_indexed_at: str
+    export_label: str
+    locale: str
+
+
+@dataclass(frozen=True)
+class ReviewsFilterState:
+    run_path: str = ""
+    review_status: str = ""
+    queued_for_review: str = ""
+    bookmarked: str = ""
+    tag: str = ""
+    q: str = ""
+    page: int = 1
+    page_size: int = 50
+
+    @property
+    def has_explicit_filters(self) -> bool:
+        return any([self.run_path, self.review_status, self.queued_for_review, self.bookmarked, self.tag, self.q])
+
+
+@dataclass(frozen=True)
+class ReviewsPaginationView:
+    page: int
+    page_size: int
+    total_count: int
+    total_pages: int
+    previous_href: str = ""
+    next_href: str = ""
+
+
+@dataclass(frozen=True)
+class ReviewSampleView:
+    run_path: str
+    run_id: str
+    experiment: str
+    sample_key: str
+    dataset: str
+    video: str
+    exp_id: str
+    sentence: str
+    has_metrics: bool
+    has_failure: bool
+    review_status: str
+    tags: list[str]
+    bookmarked: bool
+    queued_for_review: bool
+    updated_at: str
+    updated_at_ts: float
+    sample_order: int
+    run_updated_at_ts: float
+    sample_review_href: str
+
+
+@dataclass(frozen=True)
+class ReviewsPageContext:
+    page_title: str
+    nav_items: list[NavItem]
+    filters: ReviewsFilterState
+    run_options: list[FailureRunOption]
+    records: list[ReviewSampleView]
+    review_status_counts: list[CountView]
+    total_count: int
+    queued_count: int
+    bookmarked_count: int
+    default_view_notice: str
+    pagination: ReviewsPaginationView
     page_state: PageState
     last_indexed_at: str
     export_label: str
@@ -443,6 +528,17 @@ def _filter_failures(records: list[FailureIndexRecord], filters: FailureFilterSt
     ]
 
 
+def _parse_updated_at_ts(value: str) -> float:
+    if not value:
+        return 0.0
+    try:
+        from datetime import datetime, timezone
+
+        return datetime.strptime(value, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def build_run_detail_page_context(
     *,
     run: RunSummaryView,
@@ -461,6 +557,7 @@ def build_run_detail_page_context(
             label=ui["nav"]["failures"],
             href=f"/failures?run_path={quote(run.run_path, safe='')}&lang={normalized_locale}",
         ),
+        NavItem(label=ui["nav"]["reviews"], href=f"/reviews?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?run_path={quote(run.run_path, safe='')}&lang={normalized_locale}"),
     ]
     log = dict(report.get("log") or {})
@@ -538,6 +635,7 @@ def build_runs_page_context(
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["reviews"], href=f"/reviews?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
@@ -605,6 +703,7 @@ def build_failures_page_context(
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}", active=True),
+        NavItem(label=ui["nav"]["reviews"], href=f"/reviews?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
@@ -689,6 +788,7 @@ def build_compare_page_context(
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}", active=True),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["reviews"], href=f"/reviews?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
     ]
 
@@ -772,6 +872,197 @@ def build_compare_page_context(
     )
 
 
+def _bool_filter_matches(value: bool, expected: str) -> bool:
+    normalized = expected.strip().lower()
+    if not normalized:
+        return True
+    if normalized == "true":
+        return value is True
+    if normalized == "false":
+        return value is False
+    return True
+
+
+def build_reviews_page_context(
+    *,
+    runs: list[RunSummaryView] | None = None,
+    samples: list[SampleIndexRecord] | None = None,
+    review_records: list[object] | None = None,
+    last_indexed_at: str = "No index available yet",
+    locale: str = "zh",
+    run_path: str = "",
+    review_status: str = "",
+    queued_for_review: str = "",
+    bookmarked: str = "",
+    tag: str = "",
+    q: str = "",
+    page: int = 1,
+    page_size: int = 50,
+) -> ReviewsPageContext:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    normalized_page = max(int(page or 1), 1)
+    normalized_page_size = min(max(int(page_size or 50), 1), 100)
+    filters = ReviewsFilterState(
+        run_path=run_path.strip(),
+        review_status=review_status.strip(),
+        queued_for_review=queued_for_review.strip(),
+        bookmarked=bookmarked.strip(),
+        tag=tag.strip(),
+        q=q.strip(),
+        page=normalized_page,
+        page_size=normalized_page_size,
+    )
+    nav_items = [
+        NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["reviews"], href=f"/reviews?lang={normalized_locale}", active=True),
+        NavItem(label=ui["nav"]["sample_review"], href=f"/sample-review?lang={normalized_locale}"),
+    ]
+
+    review_map = {
+        (str(getattr(record, "run_path", "")), str(getattr(record, "sample_key", ""))): record
+        for record in list(review_records or [])
+    }
+    sample_rows: list[ReviewSampleView] = []
+    for sample in list(samples or []):
+        record = review_map.get((sample.run_path, sample.sample_key))
+        record_review_status = str(getattr(record, "review_status", "") or ui["reviews_page"]["default_review_status"])
+        record_tags = list(getattr(record, "tags", []) or [])
+        record_bookmarked = bool(getattr(record, "bookmarked", False))
+        record_queued = bool(getattr(record, "queued_for_review", False))
+        record_updated_at = str(getattr(record, "updated_at", "") or "")
+        sample_rows.append(
+            ReviewSampleView(
+                run_path=sample.run_path,
+                run_id=sample.run_id,
+                experiment=sample.experiment,
+                sample_key=sample.sample_key,
+                dataset=sample.dataset,
+                video=sample.video,
+                exp_id=sample.exp_id,
+                sentence=sample.sentence,
+                has_metrics=sample.has_metrics,
+                has_failure=sample.has_failure,
+                review_status=record_review_status,
+                tags=record_tags,
+                bookmarked=record_bookmarked,
+                queued_for_review=record_queued,
+                updated_at=record_updated_at,
+                updated_at_ts=_parse_updated_at_ts(record_updated_at),
+                sample_order=sample.sample_order,
+                run_updated_at_ts=sample.run_updated_at_ts,
+                sample_review_href=(
+                    f"/sample-review?run_path={quote(sample.run_path, safe='')}&sample_key={quote(sample.sample_key, safe='')}&lang={normalized_locale}"
+                ),
+            )
+        )
+
+    source_rows = list(sample_rows)
+    default_view_notice = ""
+    if not filters.has_explicit_filters:
+        queued_rows = [item for item in source_rows if item.queued_for_review]
+        if queued_rows:
+            source_rows = queued_rows
+            default_view_notice = ui["reviews_page"]["default_queue_notice"]
+        else:
+            default_view_notice = ui["reviews_page"]["fallback_all_notice"]
+
+    lowered_query = filters.q.lower()
+    lowered_tag = filters.tag.lower()
+    filtered_rows = [
+        row
+        for row in source_rows
+        if (not filters.run_path or filters.run_path == row.run_path)
+        and (not filters.review_status or filters.review_status == row.review_status)
+        and _bool_filter_matches(row.queued_for_review, filters.queued_for_review)
+        and _bool_filter_matches(row.bookmarked, filters.bookmarked)
+        and (
+            not lowered_tag
+            or any(lowered_tag == item.lower() for item in row.tags)
+        )
+        and (
+            not lowered_query
+            or lowered_query in row.sample_key.lower()
+            or lowered_query in row.video.lower()
+            or lowered_query in row.sentence.lower()
+        )
+    ]
+    filtered_rows.sort(
+        key=lambda item: (
+            -int(item.queued_for_review),
+            -int(item.bookmarked),
+            -item.updated_at_ts,
+            -item.run_updated_at_ts,
+            item.run_path,
+            item.sample_order,
+        )
+    )
+
+    page_state: PageState = "default"
+    if not sample_rows:
+        page_state = "empty"
+    elif not filtered_rows:
+        page_state = "no_results"
+
+    total_count = len(filtered_rows)
+    total_pages = (total_count + normalized_page_size - 1) // normalized_page_size if total_count else 0
+    current_page = min(normalized_page, max(total_pages, 1))
+    start = (current_page - 1) * normalized_page_size
+    end = start + normalized_page_size
+    paged_rows = filtered_rows[start:end]
+
+    def page_href(page_number: int) -> str:
+        return (
+            f"/reviews?run_path={quote(filters.run_path, safe='')}&review_status={quote(filters.review_status, safe='')}"
+            f"&queued_for_review={quote(filters.queued_for_review, safe='')}&bookmarked={quote(filters.bookmarked, safe='')}"
+            f"&tag={quote(filters.tag, safe='')}&q={quote(filters.q, safe='')}&page={page_number}&page_size={normalized_page_size}&lang={normalized_locale}"
+        )
+
+    run_options = [
+        FailureRunOption(value=run.run_path, label=f"{run.experiment} / {run.run_id}")
+        for run in sorted(list(runs or []), key=lambda item: (item.experiment, item.run_id))
+    ]
+    status_counts: dict[str, int] = {}
+    queued_count = 0
+    bookmarked_count = 0
+    for row in filtered_rows:
+        status_counts[row.review_status] = status_counts.get(row.review_status, 0) + 1
+        queued_count += int(row.queued_for_review)
+        bookmarked_count += int(row.bookmarked)
+
+    return ReviewsPageContext(
+        page_title=ui["reviews_page"]["page_title"],
+        nav_items=nav_items,
+        filters=replace(filters, page=current_page),
+        run_options=run_options,
+        records=paged_rows,
+        review_status_counts=_count_views(
+            status_counts,
+            locale=normalized_locale,
+            translate_label=lambda key, _locale: key,
+        ),
+        total_count=total_count,
+        queued_count=queued_count,
+        bookmarked_count=bookmarked_count,
+        default_view_notice=default_view_notice,
+        pagination=ReviewsPaginationView(
+            page=current_page,
+            page_size=normalized_page_size,
+            total_count=total_count,
+            total_pages=total_pages,
+            previous_href=page_href(current_page - 1) if current_page > 1 else "",
+            next_href=page_href(current_page + 1) if total_pages and current_page < total_pages else "",
+        ),
+        page_state=page_state,
+        last_indexed_at=last_indexed_at,
+        export_label=ui["topbar"]["export_summary"],
+        locale=normalized_locale,
+    )
+
+
 def build_sample_review_page_context(
     *,
     runs: list[RunSummaryView] | None = None,
@@ -823,6 +1114,7 @@ def build_sample_review_page_context(
             label=ui["nav"]["failures"],
             href=(f"/failures?run_path={quote(run_path, safe='')}&lang={normalized_locale}" if run_path else f"/failures?lang={normalized_locale}"),
         ),
+        NavItem(label=ui["nav"]["reviews"], href=f"/reviews?lang={normalized_locale}"),
         NavItem(
             label=ui["nav"]["sample_review"],
             href=(

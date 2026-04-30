@@ -59,3 +59,36 @@ def test_review_store_creates_and_updates_review_records(tmp_path: Path) -> None
     assert reloaded.bookmarked is False
     assert reloaded.queued_for_review is True
     assert reloaded.updated_at
+
+
+def test_review_store_lists_records_and_builds_key_map(tmp_path: Path) -> None:
+    store = SQLiteReviewStore(tmp_path / "web-data" / "reviews.sqlite3")
+    store.upsert(
+        run_path="paper/mevis_v1_main/stage2_eval_0428",
+        sample_key="mevis/vid1/0",
+        review_status="已审查",
+        tags=["alpha"],
+        note="first",
+        bookmarked=True,
+        queued_for_review=False,
+    )
+    store.upsert(
+        run_path="paper/mevis_v1_main/repair_retry_0426",
+        sample_key="mevis/vid1/2",
+        review_status="待复查",
+        tags=["beta"],
+        note="second",
+        bookmarked=False,
+        queued_for_review=True,
+    )
+
+    records = store.list_records()
+    mapping = store.record_map()
+
+    assert len(records) == 2
+    assert {(item.run_path, item.sample_key) for item in records} == {
+        ("paper/mevis_v1_main/stage2_eval_0428", "mevis/vid1/0"),
+        ("paper/mevis_v1_main/repair_retry_0426", "mevis/vid1/2"),
+    }
+    assert mapping[("paper/mevis_v1_main/stage2_eval_0428", "mevis/vid1/0")].bookmarked is True
+    assert mapping[("paper/mevis_v1_main/repair_retry_0426", "mevis/vid1/2")].queued_for_review is True
