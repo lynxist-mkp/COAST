@@ -14,7 +14,7 @@ UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 
 这会安装当前与官方 wheel 兼容的 GPU 版本窗口：`torch>=2.7,<2.9`、`torchvision>=0.22,<0.24`、`ftfy>=6.3`、`pillow>=10`、`setuptools<81`，以及 `vllm>=0.10,<0.11`，并通过 `uv pip --torch-backend=auto` 执行。这些上界是为了让 COAST 保持在 Dao-AILab 官方 FlashAttention v2.8.3 wheel 矩阵内，并不绑定某一种 GPU 架构。`ftfy` 和 `setuptools<81` 用于满足 Long-CLIP 的 tokenizer/runtime 导入要求。FlashAttention 会从匹配的官方 GitHub release wheel 单独安装，COAST 不会悄悄从源码编译它。如需覆盖 uv 的后端选择，请设置 `UV_TORCH_BACKEND=cu128`、`cu129` 或 `cu130`。
 
-脚本默认将 `UV_CACHE_DIR` 设为仓库下的 `.uv-cache/`。只有在你想把大型 GPU wheel 缓存放到别处时才覆盖它。
+脚本默认将 `UV_CACHE_DIR` 设为 `/mnt/csip-500/share/fuyijun/.uv-cache/`。只有在你想把大型 GPU wheel 缓存放到别处时才覆盖它。
 
 只在调试时设置 `COAST_SKIP_FLASH_ATTN=1`。`coast doctor --strict-gpu` 会把这视为不完整的性能环境，并把它当作完整 GPU 运行时栈验证的一部分。
 
@@ -50,3 +50,58 @@ uv run coast doctor --strict-gpu
 - `facebook/sam_vit_h_4b8939.pth`
 - `openai/clip-vit-large-patch14`
 - 可选的 LISA 和 Chat-UniVi 模型目录
+
+## COAST Web
+
+推荐本机单用户启动方式：
+
+```bash
+uv run coast web --host 127.0.0.1 --port 8123
+```
+
+`coast web` 的 CLI 默认仍然是 `--host 0.0.0.0 --port 8123`。如果只是本机使用，更推荐显式绑定 `127.0.0.1`。
+
+## 默认索引根与缓存
+
+- 如果没有显式设置 `COAST_OUTPUT_ROOT`，Web 默认索引 `/mnt/csip-500/share/fuyijun/coast-runs`
+- snapshot cache 位于 Web 本地 cache root：`${XDG_CACHE_HOME:-~/.cache}/coast/web`
+- review data 位于 `${XDG_CACHE_HOME:-~/.cache}/coast/web/app-data/reviews.sqlite3`
+- run artifacts 在 Web 中保持只读，不会写回 run 目录
+
+## 当前页面
+
+- `Runs`：全局 runs 列表
+- `Run Detail`：单个 run 的摘要、失败和样例入口
+- `Failures`：跨 runs 的失败记录列表和筛选
+- `Compare`：2 个及以上 runs 的并排对比
+- `Reviews`：全局审查列表和队列视图
+- `Sample Review`：单样例工作台，负责查看产物和完整编辑 review metadata
+
+`Reviews` 是全局审查列表；`Sample Review` 是单样例工作台。这两个页面不是同义入口。
+
+## 当前可写能力
+
+- `/sample-review` 提供完整 review form
+- `/reviews` 提供 lightweight inline quick actions，只覆盖 `review_status`、`bookmarked`、`queued_for_review`
+- `tags` 和 `note` 仍然只在 `/sample-review` 编辑
+
+## 当前导出能力
+
+当前仅支持 `CSV` 导出，已覆盖 4 条链路：
+
+- `Run Detail` summary CSV
+- `Compare` CSV
+- `Reviews` CSV
+- `Failures` CSV
+
+## 最小验证步骤
+
+1. 启动服务：
+
+   ```bash
+   uv run coast web --host 127.0.0.1 --port 8123
+   ```
+
+2. 打开 `http://127.0.0.1:8123/runs`
+3. 进入 `/reviews`
+4. 确认页面存在 CSV export 入口，并且可以下钻到 `Sample Review`

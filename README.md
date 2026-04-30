@@ -1,13 +1,17 @@
 # COAST
 
-COAST 是一个从 US-TSG(/mnt/csip-500/share/fuyijun/US-TSG) 中抽出的、干净的 RefVOS 实验仓库。它保留了可复现的核心、带类型的实验配置、统一的数据集样本和稳定的运行输出，同时去掉了历史脚本和本地路径。
+COAST 是新的 RefVOS 主仓库。`US-TSG`(/mnt/csip-500/share/fuyijun/US-TSG) 是弃用仓库；COAST 继承其中已经被证明有价值的基础能力和基础功能，并按新仓库的边界继续清理、重构和扩展。它保留可复现的实验核心、带类型的实验配置、统一的数据集样本和稳定的运行输出，同时不再继承旧仓库的历史脚本堆积和本地路径约定。
 
-默认主干：`coast_paper61_7`，对应论文 MeViS V1 61.70 协议：
+当前稳定主干：`paper/mevis_v1_main`，已验证链路可以概括为：
 
 ```text
-LongCLIP/QFrame + WindowTop-k + score-aware sampling(g=2)
-+ mllmChunker + Sa2VA + SAM2
+LongCLIP/QFrame + WindowTop-k + Sa2VA + SAM2
 ```
+
+`coast_paper61_7` 仍然是当前论文配置对应的 method 名，但 README 只把已经验证过、可以直接依赖的主线写成事实。关于已继承能力、未继承能力和后续重构路线，见：
+
+- [`docs/progress.md`](docs/progress.md)
+- [`docs/coast_inheritance_roadmap.md`](docs/coast_inheritance_roadmap.md)
 
 ## 环境设置
 
@@ -25,7 +29,7 @@ UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 
 `scripts/env/sync_gpu.sh` 会安装一个与官方 wheel 兼容的 GPU 版本窗口：`torch>=2.7,<2.9`、`torchvision>=0.22,<0.24`、`ftfy>=6.3`、`pillow>=10`、`setuptools<81`，以及 `vllm>=0.10,<0.11`，并通过 `uv pip --torch-backend=auto` 执行。这个上界不是针对某一种 GPU 架构的锁定，它们只是把环境限制在 Dao-AILab 官方 FlashAttention v2.8.3 wheel 矩阵内。`ftfy` 和 `setuptools<81` 用于满足 Long-CLIP 的 tokenizer/runtime 导入要求。如果当前 torch/CUDA/Python/ABI 组合没有可用的预编译 wheel，脚本会直接失败，而不会悄悄从源码编译。
 
-脚本默认将 `UV_CACHE_DIR` 设为仓库下的 `.uv-cache/`，这样大型 GPU wheel 不会占满家目录文件系统。
+脚本默认将 `UV_CACHE_DIR` 设为 `/mnt/csip-500/share/fuyijun/.uv-cache/`，这样大型 GPU wheel 不会占满家目录文件系统。
 
 COAST 不提交本地绝对路径。请通过环境变量设置路径：
 
@@ -55,7 +59,12 @@ uv run coast doctor --mock
 
 ## 项目状态
 
-持续的进展和后续工作记录位于 [`docs/progress.md`](docs/progress.md)。在继续长时间实验工作或恢复新的编码会话之前，请先阅读它。
+持续的进展、继承边界和后续路线位于：
+
+- [`docs/progress.md`](docs/progress.md)
+- [`docs/coast_inheritance_roadmap.md`](docs/coast_inheritance_roadmap.md)
+
+在继续长时间实验工作或恢复新的编码会话之前，请先阅读它们。
 
 ## 主要命令
 
@@ -74,6 +83,34 @@ uv run coast run --experiment paper/mevis_v1_main --stage stage1 --run-id smoke
 uv run coast run --experiment paper/mevis_v1_main --stage stage1 --scoring-mode from-json --scores-file scores.json
 uv run coast run --experiment paper/mevis_v1_main --stage stage1 --scoring-mode qframe --run-id qframe_smoke
 ```
+
+## COAST Web
+
+推荐本机访问方式：
+
+```bash
+uv run coast web --host 127.0.0.1 --port 8123
+```
+
+CLI 默认仍然是 `0.0.0.0:8123`，但单机使用时更推荐显式绑定 `127.0.0.1`。
+
+当前 Web 的定位是“只读的 run observability + 可写的 review metadata”。主要页面包括：
+
+- `Runs`
+- `Run Detail`
+- `Failures`
+- `Compare`
+- `Reviews`
+- `Sample Review`
+
+当前已支持的 CSV 导出包括：
+
+- `Run Detail` summary CSV
+- `Compare` CSV
+- `Reviews` CSV
+- `Failures` CSV
+
+更具体的启动、缓存、review data 和页面说明见 [`docs/setup.md`](docs/setup.md)；Web 页面与能力边界见 [`docs/web/web_prd.md`](docs/web/web_prd.md)。
 
 ## 输出结构
 
