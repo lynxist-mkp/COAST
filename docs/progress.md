@@ -1,117 +1,189 @@
 # COAST 进展规范
 
-最后更新：2026-04-28
+最后更新：2026-04-30
 
-本文档是 COAST 的长期记忆。它记录了哪些内容已经变得可靠、哪些内容已经验证过，以及接下来应该做什么。
+本文档是 COAST 的长期记忆与状态快照。
+它只记录已经提交、已经验证、可以被人类和 Agent 直接依赖的事实，不把当前工作区里未提交的实现写成既成事实。
 
 ## 当前状态
 
-COAST 已经从一个干净的脚手架演进为可运行的 RefVOS 实验仓库，对应论文主干：
+当前稳定工作分支是 `feature/stage2-sa2va-sam2`。
+这条分支承载的是当前已经验证过的论文主线，而不是实验性的后端集合。
+
+当前稳定主干链路如下：
 
 ```text
 QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeViS J/F/J&F evaluation
 ```
 
-当前工作分支是 `feature/stage2-sa2va-sam2`。工作区里还有多项未提交的实现变更，包括 Stage2、评估、MeViS key 文件，以及全局批阶段缓存支持。下一步工程工作应该是在扩展实验之前先审查并提交这个稳定基线。
+当前默认论文配置可以概括为：
 
-## 已完成
+```text
+paper/mevis_v1_main + qframe + sa2va + sam2
+```
 
-- 环境：
-  - GPU 设置使用 uv 来选择 PyTorch CUDA 后端，而不是硬编码某一种架构。
-  - vLLM 通过官方 uv/PyTorch 后端路径安装。
-  - FlashAttention 的安装被限制为官方预编译 wheel；COAST 不会悄悄从源码编译它。
-  - `coast doctor --strict-gpu` 会检查 `nvidia-smi`、CUDA 版 PyTorch、`torchvision`、`vllm`、`flash_attn`、`ftfy`、`pillow`、`setuptools`、`transformers`、`qwen_vl_utils`、`hydra`、`omegaconf`，并继续输出数据集/模型路径状态。
+这条链路已经具备真实 Stage2 执行、批阶段缓存、恢复运行、运行验收和失败分析能力。
 
-- 数据与 key：
-  - MeViS V1 key 集固定为 `keys/mevis_v1.txt`，包含 793 个 key。
-  - MeViS V2 key 集固定为 `keys/mevis_v2.txt`，包含 869 个 key。
-  - `paper/mevis_v1_main` 使用 V1 的 793-key 论文协议。
-  - 旧的 907-key `paper_final` 文件不是默认的论文 key 集。
+## 稳定能力
 
-- 主干执行：
-  - Stage1 可以运行真实的 LongCLIP/QFrame 打分。
-  - Stage2 可以运行真实的 Sa2VA clip mask 预测和 SAM2 全视频传播。
-  - 评估会计算 MeViS 的 `J`、`F` 和 `J&F`，然后写出 `metrics.jsonl`、`state.json` 和 `summary.json`。
+### 环境与依赖
 
-- 批缓存：
-  - Stage2 缓存默认开启。
-  - 缓存现在以真正的批阶段运行：
+结论：COAST 现在把 CPU 安全依赖和 GPU 运行时栈分开管理，GPU 依赖通过 `uv` 脚本化同步。
 
-    ```text
-    qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
-    ```
+- GPU 运行时通过 `scripts/env/sync_gpu.sh` 安装，而不是在 README 里散落手工命令。
+- `UV_CACHE_DIR` 默认固定为 `/mnt/csip-500/share/fuyijun/.uv-cache`，用于承载大型 wheel 缓存。
+- `coast doctor --strict-gpu` 会把 `nvidia-smi`、CUDA 版 `torch`、`torchvision`、`vllm`、`flash_attn`、`ftfy`、`pillow`、`setuptools`、`transformers`、`qwen_vl_utils`、`hydra` 和 `omegaconf` 当作一组完整 GPU 运行时检查项。
+- FlashAttention 只允许走官方预编译 wheel 路径；COAST 不会静默回退到源码编译。
 
-  - 它不再是按样本串起来的 `score -> clip -> full -> metrics` 链路。
-  - `summary.json` 会记录 `cache_execution=batch_phases`、`cache_phase_order`、缓存命中/未命中计数，以及各阶段的缓存计数。
-  - LongCLIP 会在 QFrame 阶段结束后释放。
-  - Sa2VA 会在 clip-mask 阶段结束后、SAM2 传播之前释放。
+### 数据与 key
+
+结论：MeViS 论文 key 集已经冻结，不再以本地全集元数据替代论文协议。
+
+- `keys/mevis_v1.txt` 是当前论文主线使用的冻结 key 集，共 `793` 个 key。
+- `keys/mevis_v2.txt` 是当前可用的 MeViS V2 子集，共 `869` 个 key。
+- 本地 `video_datas/mevis/valid_u` 元数据总共有 `907` 个表达，但它不是默认论文 key 集。
+- `paper/mevis_v1_main` 明确绑定 `keys/mevis_v1.txt`，因此“跑 MeViS V1”在 COAST 里指的是 793-key 协议，而不是 907 表达全集。
+
+### Stage2 批阶段缓存
+
+结论：Stage2 默认开启全局 `batch cache`，缓存执行语义已经从按样本串行切换为按批阶段推进。
+
+当前缓存阶段顺序固定为：
+
+```text
+qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
+```
+
+- 这不再是旧式的 `score -> clip -> full -> metrics` 单样本链路。
+- `summary.json` 会记录 `cache_execution=batch_phases`、`cache_phase_order`、缓存命中/未命中计数，以及各阶段的缓存统计。
+- LongCLIP 会在 `qframe_scores` 结束后释放。
+- Sa2VA 会在 `clip_masks` 阶段结束后、进入 SAM2 全视频传播前释放。
+
+### 评估、恢复与诊断
+
+结论：当前主线不只是“能跑出 masks”，而是已经具备结果恢复、指标补算、run 验收和失败归因能力。
+
+- 评估侧稳定输出 MeViS `J`、`F`、`J&F`。
+- `retry-mode missing` 已经可用，用于恢复 Stage2 中断后缺失或仅产物未补完的样本。
+- `retry-mode failed` 也已支持，但当前主线更常用的是 `missing` 恢复路径。
+- 运行验收入口是 `scripts/reports/verify_run.py`。
+- 失败分析入口是 `scripts/reports/analyze_failures.py`。
+- `retry-mode missing` 的 `result_only` 修复路径已经使用 `ProcessPoolExecutor` 并行化，不再是纯串行补指标。
+
+## 最近已落地里程碑
+
+下面这些提交是当前状态文档的时间锚点。
+
+- `847231b`
+  - 默认 `uv` 缓存目录迁移到项目存储路径，避免 GPU 依赖缓存落回仓库或临时目录。
+- `c64b955`
+  - 落地“已评估的 Sa2VA + SAM2 + batch cache”主干，形成当前可运行的 Stage2 基线。
+- `8b8157d`
+  - 增加 GPU run 诊断与环境回归能力，为 run 验收与故障定位提供统一脚本入口。
+- `fbc3de8`
+  - 为真实 run 的修复路径加入指标计算加速与 `ProcessPoolExecutor` 并行补算。
+- `f2e6fb7`
+  - 增加真实 run 修复 benchmark 文档，固化准确性和速度证据。
+
+如果未来需要回溯“当前主线为什么可信”，优先从这些提交读起，而不是从零碎聊天记录里找答案。
 
 ## 已验证证据
 
-- 自动化测试：
-  - 最新完整测试套件：`55 passed`。
-  - 一个专门的 CLI 测试验证批阶段顺序如下：
+### 自动化验证
 
-    ```text
-    score, score, clip, clip, full, full
-    ```
+结论：当前主线的关键能力至少已经被 CLI、评估和 reports 三组测试覆盖。
 
-- 真实的 MeViS V1 20 样本基线：
-  - 非缓存运行：
+- `tests/test_cli.py` 覆盖了 Stage2 执行、缓存复用、`retry-mode` 恢复和并行修复路径。
+- `tests/test_evaluation.py` 覆盖了加速评估路径与严格等价校验。
+- `tests/test_reports.py` 覆盖了 `verify_run.py`、`analyze_failures.py`、完整 run / 不完整 run / 统计不一致场景。
 
-    ```text
-    J   = 0.6189896605933937
-    F   = 0.7029785728522996
-    J&F = 0.6609841167228466
-    ```
+### 真实 20 样本基线
 
-  - 批缓存复用运行：
+结论：20 样本真实运行已经证明“非缓存运行”和“缓存复用运行”在指标上严格一致。
 
-    ```text
-    J   = 0.6189896605933937
-    F   = 0.7029785728522996
-    J&F = 0.6609841167228466
-    ```
+非缓存 20 样本结果：
 
-  - 两次的指标完全一致。
+```text
+J   = 0.6189896605933937
+F   = 0.7029785728522996
+J&F = 0.6609841167228466
+```
 
-- 真实的批缓存冒烟运行：
-  - 冷缓存 2 样本运行已完成，并写入 `cache_execution=batch_phases`。
-  - 用新的 run id 复用同一个缓存后，得到 `cache_hits=10`、`cache_misses=0`。
-  - 20 样本缓存复用得到 `cache_hits=100`、`cache_misses=0`，且指标与非缓存基线完全一致。
+缓存复用 20 样本结果：
 
-## 后续工作
+```text
+J   = 0.6189896605933937
+F   = 0.7029785728522996
+J&F = 0.6609841167228466
+```
 
-1. 提交稳定基线。
-   - 检查 `git diff`。
-   - 不要提交 `runs/`、`.uv-cache/`、模型文件或数据集文件。
-   - 把已跟踪的 key 文件以及源码/文档/测试一起提交。
-   - 建议的提交信息：
+这证明当前 `batch cache` 不会改变指标语义。
 
-     ```text
-     feat: add evaluated Sa2VA SAM2 pipeline with batch cache
-     ```
+### 真实 run 验收
 
-2. 增加面向失败的运行管理。
-   - 增加一个简单的仅失败或仅缺失重试模式。
-   - 避免把内部流水线步骤暴露给用户。
-   - 预期的用户体验仍然是正常的 `coast run` 命令，只带少量重试开关。
+结论：真实恢复 run `full-mevis-v1-gpu2` 已经通过 run 级验收与失败分析。
 
-3. 提升可观测性。
-   - 让 `logs/run.log` 记录每个批阶段的开始和结束。
-   - 记录阶段级缓存命中、未命中、失败，以及失败样本 key。
-   - 更清晰地分类失败，尤其是 OOM、缺失 GT、模型错误和损坏的产物。
+被验证的真实 run 路径是：
 
-4. 在 V1 稳定后扩展正式实验。
-   - 先跑完整 V1 793。
-   - 然后再增加 scorer/backend/budget 消融实验。
-   - 在主干稳定之前，不要优先处理 LISA、ReferDINO 或 SAM3Lite。
+```text
+/mnt/csip-500/share/fuyijun/coast-runs/paper_mevis_v1_main/full-mevis-v1-gpu2
+```
 
-## 运行设置
+该 run 是一个 `retry-mode missing` 恢复 run，关键状态如下：
 
-- 当前论文主干是 `coast_paper61_7 + qframe + sa2va + sam2`。
-- MeViS V1 指的是 793-key 文件。
-- Stage2 默认启用全局批缓存。
-- 用户不应需要记住流水线内部细节。
-- GPU 选择仍然通过 `CUDA_VISIBLE_DEVICES` 手动指定。
-- 近期目标是稳定跑完完整 V1，而不是增加更多后端。
+- `stage2_completed = 206`
+- `stage2_failed = 0`
+- `metrics_count = 206`
+- `missing_gt = 0`
+
+验收结果：
+
+- `scripts/reports/verify_run.py` 输出 `OK`
+- `scripts/reports/analyze_failures.py` 输出 `no failures`
+
+这说明该恢复 run 在 `summary.json`、`state.json`、`metrics.jsonl` 和 `logs/run.log` 之间是自洽的，而且没有残留失败样本。
+
+### 真实 run 修复 benchmark
+
+结论：真实数据上的 `result_only` 修复路径已经证明并行加速有效且结果严格一致。
+
+基于真实 run 中已完成的 `32` 个样本做子集 benchmark，结果如下：
+
+- `COAST_STAGE2_REPAIR_WORKERS=1`: `21.09s`
+- `COAST_STAGE2_REPAIR_WORKERS=8`: `9.12s`
+- 速度提升：`2.31x`
+
+准确性校验同时通过：
+
+- `same_keys = true`
+- `same_values = true`
+
+更完整的 benchmark 说明见 [docs/stage2_repair_benchmark.md](/mnt/csip-500/share/fuyijun/COAST/docs/stage2_repair_benchmark.md)。
+
+## 当前默认操作约束
+
+结论：当前主线的默认操作方式已经比较清晰，不建议再绕开这些默认约束各自写临时脚本。
+
+- Stage2 默认开启全局 `batch cache`。
+- GPU 仍然通过 `CUDA_VISIBLE_DEVICES` 手工指定；COAST 还不会自动挑空闲 GPU。
+- 恢复运行优先使用正常的 `coast run` 命令，而不是手改 run 目录。
+- 运行验收优先使用 `scripts/reports/verify_run.py`。
+- 失败定位优先使用 `scripts/reports/analyze_failures.py`。
+- 论文主线默认以 `paper/mevis_v1_main` 为入口，不要把 ad-hoc 数据子集误当作主线基准。
+
+## 已知限制与下一步
+
+结论：当前主线已经具备稳定论文复现基础，但仍有明确边界。
+
+已知限制：
+
+- GPU 选择仍需人工管理，当前没有内建的调度或资源仲裁能力。
+- `retry-mode missing` 已经显著提速，但 worker 数仍是简单的上限策略，不是机器自适应调优。
+- 当前文档只覆盖已提交能力；Web 观测层仍在规划或局部实现中，不纳入本状态文档的事实区。
+
+高信号下一步：
+
+1. 跑稳完整 `MeViS V1 793-key` 主线，而不是继续堆叠新后端。
+2. 在主线稳定后补更多 scorer/backend/budget 消融实验。
+3. 继续改进修复路径的并发自适应与真实大样本吞吐。
+4. 在不破坏当前 reports 语义的前提下，再推进 Web 观测层。
