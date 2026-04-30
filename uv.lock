@@ -331,10 +331,14 @@ name = "coast-refvos"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "fastapi" },
+    { name = "jinja2" },
+    { name = "numba" },
     { name = "numpy" },
     { name = "packaging" },
     { name = "pycocotools" },
     { name = "pyyaml" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -354,13 +358,19 @@ gpu = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
+    { name = "hydra-core" },
+    { name = "pillow" },
     { name = "pytest" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "ftfy", marker = "extra == 'gpu'", specifier = ">=6.3" },
     { name = "hydra-core", marker = "extra == 'gpu'", specifier = ">=1.3" },
+    { name = "jinja2", specifier = ">=3.1" },
+    { name = "numba", specifier = ">=0.61,<1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "omegaconf", marker = "extra == 'gpu'", specifier = ">=2.3" },
     { name = "packaging", specifier = ">=24" },
@@ -373,12 +383,18 @@ requires-dist = [
     { name = "torchvision", marker = "extra == 'gpu'", specifier = ">=0.22,<0.24" },
     { name = "tqdm", marker = "extra == 'gpu'", specifier = ">=4.67" },
     { name = "transformers", marker = "extra == 'gpu'", specifier = ">=4.56,<5" },
+    { name = "uvicorn", specifier = ">=0.32,<1" },
     { name = "vllm", marker = "extra == 'gpu'", specifier = ">=0.10,<0.11" },
 ]
 provides-extras = ["gpu"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.0" }]
+dev = [
+    { name = "httpx", specifier = ">=0.28" },
+    { name = "hydra-core", specifier = ">=1.3" },
+    { name = "pillow", specifier = ">=10" },
+    { name = "pytest", specifier = ">=8.0" },
+]
 
 [[package]]
 name = "colorama"

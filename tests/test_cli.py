@@ -7,6 +7,11 @@ from pathlib import Path
 
 import numpy as np
 
+from coast.datasets import SampleEntry, sample_key
+from coast.evaluation import load_gt_resources
+from coast.segmentation import StageTwoResult, sample_artifact_dir_name
+from coast.tracking import RunState
+
 
 def run_cli(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -368,6 +373,82 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
     assert metric["mask_path"].endswith("full_masks.npy")
     state = json.loads((run_dir / "state.json").read_text())
     assert state["metrics"]["mevis/vid1/0"]["J&F"] == 1.0
+
+
+def test_parallel_result_only_repair_writes_metric_and_marks_completed(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(4):
+        Image.new("RGB", (4, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(4)],
+                        "expressions": {"0": {"exp": "the object", "anno_id": [1]}},
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 4], "counts": [0, 16]} for _ in range(4)]})
+    )
+    monkeypatch.setenv("COAST_STAGE2_REPAIR_WORKERS", "1")
+
+    sample = SampleEntry(
+        dataset="mevis",
+        video="vid1",
+        exp_id="0",
+        sentence="the object",
+        frame_dir=frame_dir,
+        frame_names=[f"{idx:05d}" for idx in range(4)],
+        anno_ids=[1],
+    )
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "repair"
+    stage2_artifact_dir = run_dir / "artifacts" / "stage2"
+    sample_dir = stage2_artifact_dir / sample_artifact_dir_name(sample_key(sample))
+    sample_dir.mkdir(parents=True, exist_ok=True)
+    result = StageTwoResult(
+        sample_key=sample_key(sample),
+        backend="sa2va",
+        stage1_artifact="artifacts/stage1/mevis__vid1__0.json",
+        clip_indices=[0, 1, 2, 3],
+        clip_mask_path=str((sample_dir / "clip_masks.npy").relative_to(run_dir)),
+        full_mask_path=str((sample_dir / "full_masks.npy").relative_to(run_dir)),
+        prediction_text="",
+        warnings=[],
+    )
+    result.write_json(sample_dir / "result.json")
+    np.save(sample_dir / "clip_masks.npy", np.ones((4, 4, 4), dtype=np.uint8))
+    np.save(sample_dir / "full_masks.npy", np.ones((4, 4, 4), dtype=np.uint8))
+
+    state = RunState(path=run_dir / "state.json", selected=[sample_key(sample)])
+    metrics_path = run_dir / "metrics.jsonl"
+    run_log = run_dir / "logs" / "run.log"
+    gt_resources = load_gt_resources(["mevis"], data_root, "valid_u")
+
+    repaired, missing_gt, repair_failed = cli._parallel_repair_result_only_samples(
+        samples=[sample],
+        run_dir=run_dir,
+        state=state,
+        metrics_path=metrics_path,
+        gt_resources=gt_resources,
+        run_log=run_log,
+    )
+
+    assert (repaired, missing_gt, repair_failed) == (1, 0, 0)
+    assert state.metrics[sample_key(sample)]["J&F"] == 1.0
+    assert sample_key(sample) in state.completed
+    assert "sample_repaired" in run_log.read_text()
+    assert len(metrics_path.read_text().splitlines()) == 1
 
 
 def test_stage2_run_reuses_global_cache_for_new_run_id(tmp_path: Path, monkeypatch) -> None:

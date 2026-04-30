@@ -7,8 +7,10 @@ import types
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from coast.datasets import SampleEntry
+from coast.evaluation import _accelerated as accelerated
 from coast.evaluation import build_ground_truth, compute_sample_metrics, db_eval_boundary, db_eval_iou, load_gt_resources, resize_volume_nearest
 
 
@@ -74,6 +76,20 @@ def test_compute_sample_metrics_matches_us_tsg_revos_reference(monkeypatch) -> N
         yy, xx = np.meshgrid(axis, axis, indexing="ij")
         return ((xx * xx + yy * yy) <= radius_int * radius_int).astype(np.uint8)
 
+    def dilate(mask: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+        radius_y = kernel.shape[0] // 2
+        radius_x = kernel.shape[1] // 2
+        padded = np.pad(mask.astype(np.uint8), ((radius_y, radius_y), (radius_x, radius_x)))
+        out = np.zeros_like(mask, dtype=np.uint8)
+        active = np.argwhere(kernel > 0)
+        for dy, dx in active:
+            out |= padded[dy : dy + mask.shape[0], dx : dx + mask.shape[1]]
+        return out
+
+    cv2_module = types.ModuleType("cv2")
+    cv2_module.dilate = dilate
+    monkeypatch.setitem(sys.modules, "cv2", cv2_module)
+
     skimage_module = types.ModuleType("skimage")
     morphology_module = types.ModuleType("skimage.morphology")
     morphology_module.disk = disk
@@ -100,3 +116,43 @@ def test_compute_sample_metrics_matches_us_tsg_revos_reference(monkeypatch) -> N
     assert metrics["J"] == expected_j
     assert metrics["F"] == expected_f
     assert metrics["J&F"] == (expected_j + expected_f) / 2
+
+
+@pytest.mark.parametrize("use_numba", [False, True])
+def test_accelerated_metric_branches_match_on_volume_with_voids(monkeypatch, use_numba: bool) -> None:
+    gt = np.zeros((3, 6, 7), dtype=np.uint8)
+    pred = np.zeros_like(gt)
+    void = np.zeros_like(gt)
+    gt[0, 1:4, 2:5] = 1
+    pred[0, 2:5, 3:6] = 1
+    gt[1, 0:3, 0:3] = 1
+    pred[1, 0:3, 0:3] = 1
+    gt[2, 2:6, 1:4] = 1
+    pred[2, 1:5, 1:4] = 1
+    void[2, 0, 0] = 1
+    void[2, 5, 6] = 1
+
+    monkeypatch.setattr(accelerated, "NUMBA_AVAILABLE", use_numba)
+    iou = accelerated.db_eval_iou(gt, pred, void)
+    boundary = accelerated.db_eval_boundary(gt, pred, void)
+
+    monkeypatch.setattr(accelerated, "NUMBA_AVAILABLE", not use_numba)
+    assert np.allclose(accelerated.db_eval_iou(gt, pred, void), iou)
+    assert np.allclose(accelerated.db_eval_boundary(gt, pred, void), boundary)
+
+
+@pytest.mark.parametrize("use_numba", [False, True])
+def test_accelerated_metric_branches_match_on_empty_single_frame(monkeypatch, use_numba: bool) -> None:
+    gt = np.zeros((8, 8), dtype=np.uint8)
+    pred = np.zeros_like(gt)
+    void = np.zeros_like(gt)
+    void[0, 0] = 1
+    void[7, 7] = 1
+
+    monkeypatch.setattr(accelerated, "NUMBA_AVAILABLE", use_numba)
+    iou = accelerated.db_eval_iou(gt, pred, void)
+    boundary = accelerated.db_eval_boundary(gt, pred, void)
+
+    monkeypatch.setattr(accelerated, "NUMBA_AVAILABLE", not use_numba)
+    assert accelerated.db_eval_iou(gt, pred, void) == iou
+    assert accelerated.db_eval_boundary(gt, pred, void) == boundary

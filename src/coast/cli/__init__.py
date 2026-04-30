@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import json
 import os
 import platform
@@ -36,6 +37,8 @@ from coast.scoring import FakeScorer, JsonScoreProvider
 from coast.scoring.qframe import QFrameScorer, resolve_longclip_checkpoint, resolve_longclip_root, validate_longclip_repo
 from coast.segmentation import StageTwoResult, normalize_masks_array, sample_artifact_dir_name
 from coast.tracking import RunState
+
+_STAGE2_REPAIR_WORKER_CONTEXT: dict[str, object] | None = None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,6 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--dataset", required=True)
     validate.add_argument("--split", required=True)
     validate.add_argument("--keys", required=True)
+
+    web = sub.add_parser("web", help="Serve the COAST Web observability shell.")
+    web.add_argument("--host", default="0.0.0.0", help="Bind address for the web server.")
+    web.add_argument("--port", type=int, default=8123, help="Listen port for the web server.")
+    web.add_argument("--reload", action="store_true")
 
     return parser
 
@@ -592,6 +600,7 @@ def _run_stage2_samples(
     stage2_completed = 0
     stage2_failed = 0
     missing_gt = 0
+    result_only_samples: list[object] = []
     for sample in samples:
         key = sample_key(sample)
         sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
@@ -616,31 +625,8 @@ def _run_stage2_samples(
                 _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
             continue
         if status == "result_only" and cfg.runtime.resume:
-            try:
-                result = StageTwoResult.from_dict(json.loads(result_path.read_text()))
-                prediction_path = result.full_mask_path or result.clip_mask_path
-                prediction_file = run_dir / prediction_path
-                if not prediction_file.is_file():
-                    raise FileNotFoundError(prediction_file)
-                metric = _compute_stage2_metric(
-                    sample=sample,
-                    prediction_path=prediction_file,
-                    gt_resources=gt_resources,
-                )
-                stage1_completed += 1
-                stage2_completed += 1
-                if metric is None:
-                    state.record_skip(key, "missing_gt")
-                    missing_gt += 1
-                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
-                else:
-                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
-                        _append_metric(metrics_path, key, sample, metric, prediction_file, run_dir)
-                    state.record_metric(key, metric)
-                    _append_run_log(run_log, "sample_repaired", stage="stage2", key=key)
-                continue
-            except Exception:
-                _append_run_log(run_log, "sample_repair_failed", stage="stage2", key=key)
+            result_only_samples.append(sample)
+            continue
         try:
             stage1_artifact = stage1_artifact_dir / artifact_name(key)
             if stage1_artifact.is_file():
@@ -726,6 +712,18 @@ def _run_stage2_samples(
                 error_message=str(exc),
             )
             stage2_failed += 1
+    if result_only_samples:
+        repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
+            samples=result_only_samples,
+            run_dir=run_dir,
+            state=state,
+            metrics_path=metrics_path,
+            gt_resources=gt_resources,
+            run_log=run_log,
+        )
+        stage1_completed += repaired_count + missing_gt_count
+        stage2_completed += repaired_count + missing_gt_count
+        missing_gt += missing_gt_count
     return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
 
 
@@ -755,6 +753,7 @@ def _run_stage2_samples_cached(
     scorer = None
     segmenter = None
     contexts: list[dict[str, object]] = []
+    result_only_samples: list[object] = []
 
     def get_scorer():
         nonlocal scorer
@@ -791,38 +790,8 @@ def _run_stage2_samples_cached(
                 _append_run_log(run_log, "sample_reused", stage="stage2", key=key)
             continue
         if status == "result_only" and cfg.runtime.resume:
-            try:
-                result = StageTwoResult.from_dict(json.loads(result_path.read_text()))
-                prediction_path = result.full_mask_path or result.clip_mask_path
-                prediction_file = run_dir / prediction_path
-                if not prediction_file.is_file():
-                    raise FileNotFoundError(prediction_file)
-                metric = _compute_stage2_metric(
-                    sample=sample,
-                    prediction_path=prediction_file,
-                    gt_resources=gt_resources,
-                )
-                stage1_completed += 1
-                stage2_completed += 1
-                if metric is None:
-                    state.record_skip(key, "missing_gt")
-                    missing_gt += 1
-                    _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
-                else:
-                    if key not in state.metrics or not _metric_line_exists(metrics_path, key):
-                        _append_metric(metrics_path, key, sample, metric, prediction_file, run_dir)
-                    state.record_metric(key, metric)
-                    _append_run_log(run_log, "sample_repaired", stage="stage2", key=key)
-                continue
-            except Exception as exc:
-                _append_run_log(
-                    run_log,
-                    "sample_repair_failed",
-                    stage="stage2",
-                    key=key,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                )
+            result_only_samples.append(sample)
+            continue
         # Batch pass 1: score remaining samples first. This keeps LongCLIP work separate
         # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
         try:
@@ -879,6 +848,19 @@ def _run_stage2_samples_cached(
             stage1_failed += 1
             stage2_failed += 1
     _release_qframe_runtime()
+
+    if result_only_samples:
+        repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
+            samples=result_only_samples,
+            run_dir=run_dir,
+            state=state,
+            metrics_path=metrics_path,
+            gt_resources=gt_resources,
+            run_log=run_log,
+        )
+        stage1_completed += repaired_count + missing_gt_count
+        stage2_completed += repaired_count + missing_gt_count
+        missing_gt += missing_gt_count
 
     # Batch pass 2: build all Stage1 plans from score caches.
     planned_contexts: list[dict[str, object]] = []
@@ -1327,6 +1309,116 @@ def _compute_stage2_metric(*, sample, prediction_path: Path, gt_resources: dict[
     return compute_sample_metrics(gt, pred)
 
 
+def _init_stage2_repair_worker(run_dir: str, gt_resources: dict[str, dict]) -> None:
+    global _STAGE2_REPAIR_WORKER_CONTEXT
+    _STAGE2_REPAIR_WORKER_CONTEXT = {
+        "run_dir": Path(run_dir),
+        "gt_resources": gt_resources,
+    }
+
+
+def _stage2_repair_worker(sample) -> dict[str, object]:
+    context = _STAGE2_REPAIR_WORKER_CONTEXT
+    if context is None:
+        raise RuntimeError("Stage2 repair worker context is not initialized")
+    run_dir = context["run_dir"]
+    gt_resources = context["gt_resources"]
+    key = sample_key(sample)
+    result_path = run_dir / "artifacts" / "stage2" / sample_artifact_dir_name(key) / "result.json"
+    try:
+        result = StageTwoResult.from_dict(json.loads(result_path.read_text()))
+        prediction_path = result.full_mask_path or result.clip_mask_path
+        prediction_file = run_dir / prediction_path
+        if not prediction_file.is_file():
+            raise FileNotFoundError(prediction_file)
+        metric = _compute_stage2_metric(sample=sample, prediction_path=prediction_file, gt_resources=gt_resources)
+        if metric is None:
+            return {"status": "missing_gt"}
+        return {"status": "repaired", "metric": metric, "prediction_path": prediction_path}
+    except Exception as exc:
+        return {
+            "status": "repair_failed",
+            "error_type": type(exc).__name__,
+            "error_message": str(exc),
+        }
+
+
+def _stage2_repair_worker_count(job_count: int) -> int:
+    if job_count < 1:
+        return 0
+    override = os.environ.get("COAST_STAGE2_REPAIR_WORKERS")
+    if override:
+        try:
+            worker_count = int(override)
+        except ValueError:
+            worker_count = 0
+    else:
+        worker_count = min(16, os.cpu_count() or 1)
+    worker_count = max(1, worker_count)
+    return min(job_count, worker_count)
+
+
+def _parallel_repair_result_only_samples(
+    *,
+    samples,
+    run_dir: Path,
+    state: RunState,
+    metrics_path: Path,
+    gt_resources: dict[str, dict],
+    run_log: Path,
+) -> tuple[int, int, int]:
+    if not samples:
+        return 0, 0, 0
+    worker_count = _stage2_repair_worker_count(len(samples))
+    repaired = 0
+    missing_gt = 0
+    repair_failed = 0
+    with ProcessPoolExecutor(
+        max_workers=worker_count,
+        initializer=_init_stage2_repair_worker,
+        initargs=(str(run_dir), gt_resources),
+    ) as pool:
+        for sample, outcome in zip(samples, pool.map(_stage2_repair_worker, samples, chunksize=1)):
+            key = sample_key(sample)
+            status = str(outcome.get("status") or "repair_failed")
+            if status == "repaired":
+                metric = outcome.get("metric")
+                if not isinstance(metric, dict):
+                    repair_failed += 1
+                    _append_run_log(
+                        run_log,
+                        "sample_repair_failed",
+                        stage="stage2",
+                        key=key,
+                        error_type="RuntimeError",
+                        error_message="repair worker returned invalid metric payload",
+                    )
+                    continue
+                prediction_path = str(outcome.get("prediction_path") or "")
+                prediction_file = run_dir / prediction_path
+                if key not in state.metrics or not _metric_line_exists(metrics_path, key):
+                    _append_metric(metrics_path, key, sample, metric, prediction_file, run_dir)
+                state.record_metric(key, metric)
+                repaired += 1
+                _append_run_log(run_log, "sample_repaired", stage="stage2", key=key)
+                continue
+            if status == "missing_gt":
+                state.record_skip(key, "missing_gt")
+                missing_gt += 1
+                _append_run_log(run_log, "sample_skipped", stage="stage2", key=key, reason="missing_gt")
+                continue
+            repair_failed += 1
+            _append_run_log(
+                run_log,
+                "sample_repair_failed",
+                stage="stage2",
+                key=key,
+                error_type=str(outcome.get("error_type") or "RuntimeError"),
+                error_message=str(outcome.get("error_message") or "repair worker failed"),
+            )
+    return repaired, missing_gt, repair_failed
+
+
 def _append_metric(metrics_path: Path, key: str, sample, metric: dict[str, float], mask_path: Path, run_dir: Path) -> None:
     payload = {
         "sample_key": key,
@@ -1505,6 +1597,13 @@ def cmd_validate_keys(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    uvicorn.run("coast.web.app:app", host=args.host, port=args.port, reload=args.reload)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1521,6 +1620,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_export_keys(args)
         if args.command == "validate-keys":
             return cmd_validate_keys(args)
+        if args.command == "web":
+            return cmd_web(args)
     except ConfigError as exc:
         print(f"coast: {exc}", file=sys.stderr)
         return 2

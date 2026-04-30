@@ -7,10 +7,14 @@
 import logging
 from pathlib import Path
 
-import torch
 from hydra import compose
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
+
+try:  # pragma: no cover - optional dependency in lightweight test environments
+    import torch
+except Exception:  # pragma: no cover - imported lazily when checkpoint loading is used
+    torch = None
 
 
 def _rewrite_target_prefixes(value):
@@ -107,6 +111,8 @@ def build_sam2_video_predictor(
 
 def _load_checkpoint(model, ckpt_path):
     if ckpt_path is not None:
+        if torch is None:
+            raise RuntimeError("Torch is required to load SAM2 checkpoints.")
         sd = torch.load(ckpt_path, map_location="cpu")["model"]
         missing_keys, unexpected_keys = model.load_state_dict(sd)
         if missing_keys:
