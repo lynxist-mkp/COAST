@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from typing import Callable, Literal
+from urllib.parse import quote
 
 from .i18n import (
     format_health_summary,
@@ -74,6 +75,23 @@ class RunSummaryView:
 
 
 @dataclass(frozen=True)
+class FailureIndexRecord:
+    run_path: str
+    run_id: str
+    experiment: str
+    run_dir: str
+    updated_at: str
+    updated_at_ts: float
+    sample_key: str
+    stage: str
+    failure_kind: str
+    reason: str
+    error_type: str = ""
+    error_message: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class RunsFilterState:
     experiment: str = ""
     stage: str = ""
@@ -111,6 +129,19 @@ class RunsPageContext:
 
 
 @dataclass(frozen=True)
+class FailureFilterState:
+    run_path: str = ""
+    stage: str = ""
+    failure_kind: str = ""
+    reason: str = ""
+    error_type: str = ""
+
+    @property
+    def has_filters(self) -> bool:
+        return any([self.run_path, self.stage, self.failure_kind, self.reason, self.error_type])
+
+
+@dataclass(frozen=True)
 class CountView:
     label: str
     value: int
@@ -127,6 +158,11 @@ class StageBoundaryView:
 
 @dataclass(frozen=True)
 class FailureRecordView:
+    run_path: str
+    run_id: str
+    experiment: str
+    run_dir: str
+    updated_at: str
     sample_key: str
     stage: str
     failure_kind: str
@@ -134,6 +170,7 @@ class FailureRecordView:
     error_type: str = ""
     error_message: str = ""
     source: str = ""
+    run_detail_href: str = ""
 
 
 @dataclass(frozen=True)
@@ -149,6 +186,29 @@ class RunDetailPageContext:
     failure_counts_by_reason: list[CountView]
     failure_counts_by_error_type: list[CountView]
     failure_records: list[FailureRecordView]
+    last_indexed_at: str
+    export_label: str
+    locale: str
+
+
+@dataclass(frozen=True)
+class FailureRunOption:
+    value: str
+    label: str
+
+
+@dataclass(frozen=True)
+class FailuresPageContext:
+    page_title: str
+    nav_items: list[NavItem]
+    filters: FailureFilterState
+    run_options: list[FailureRunOption]
+    failure_counts_by_stage: list[CountView]
+    failure_counts_by_kind: list[CountView]
+    failure_counts_by_reason: list[CountView]
+    failure_counts_by_error_type: list[CountView]
+    failure_records: list[FailureRecordView]
+    page_state: PageState
     last_indexed_at: str
     export_label: str
     locale: str
@@ -236,6 +296,11 @@ def _failure_record_views(records: list[dict[str, object]], *, locale: str) -> l
     for record in records:
         views.append(
             FailureRecordView(
+                run_path="",
+                run_id="",
+                experiment="",
+                run_dir="",
+                updated_at="",
                 sample_key=str(record.get("sample_key") or ""),
                 stage=translate_stage_label(str(record.get("stage") or "unknown"), locale),
                 failure_kind=translate_failure_kind(str(record.get("failure_kind") or "other"), locale),
@@ -246,6 +311,42 @@ def _failure_record_views(records: list[dict[str, object]], *, locale: str) -> l
             )
         )
     return views
+
+
+def _localized_failure_index_views(records: list[FailureIndexRecord], *, locale: str) -> list[FailureRecordView]:
+    views: list[FailureRecordView] = []
+    normalized_locale = normalize_locale(locale)
+    for record in records:
+        views.append(
+            FailureRecordView(
+                run_path=record.run_path,
+                run_id=record.run_id,
+                experiment=record.experiment,
+                run_dir=record.run_dir,
+                updated_at=record.updated_at,
+                sample_key=record.sample_key,
+                stage=translate_stage_label(record.stage, normalized_locale),
+                failure_kind=translate_failure_kind(record.failure_kind, normalized_locale),
+                reason=record.reason,
+                error_type=record.error_type,
+                error_message=record.error_message,
+                source=record.source,
+                run_detail_href=f"/runs/{record.run_path}?lang={normalized_locale}",
+            )
+        )
+    return views
+
+
+def _filter_failures(records: list[FailureIndexRecord], filters: FailureFilterState) -> list[FailureIndexRecord]:
+    return [
+        record
+        for record in records
+        if (not filters.run_path or filters.run_path == record.run_path)
+        and (not filters.stage or filters.stage == record.stage)
+        and (not filters.failure_kind or filters.failure_kind == record.failure_kind)
+        and (not filters.reason or filters.reason == record.reason)
+        and (not filters.error_type or filters.error_type == record.error_type)
+    ]
 
 
 def build_run_detail_page_context(
@@ -262,7 +363,10 @@ def build_run_detail_page_context(
         NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["run_detail"], href=f"/runs/{run.run_path}?lang={normalized_locale}", active=True),
         NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
-        NavItem(label=ui["nav"]["failures"], href="#failure-summary"),
+        NavItem(
+            label=ui["nav"]["failures"],
+            href=f"/failures?run_path={quote(run.run_path, safe='')}&lang={normalized_locale}",
+        ),
         NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
     ]
     log = dict(report.get("log") or {})
@@ -332,10 +436,10 @@ def build_runs_page_context(
         scenario=scenario.strip(),
     )
     nav_items = [
-        NavItem(label=ui["nav"]["runs"], href="/runs", active=True),
+        NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}", active=True),
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
         NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
-        NavItem(label=ui["nav"]["failures"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
     ]
 
@@ -370,6 +474,94 @@ def build_runs_page_context(
         filters=filters,
         runs=filtered_runs,
         selected_run=selected_run,
+        page_state=page_state,
+        last_indexed_at=last_indexed_at,
+        export_label=ui["topbar"]["export_summary"],
+        locale=normalized_locale,
+    )
+
+
+def build_failures_page_context(
+    *,
+    runs: list[RunSummaryView] | None = None,
+    failures: list[FailureIndexRecord] | None = None,
+    last_indexed_at: str = "No index available yet",
+    locale: str = "zh",
+    run_path: str = "",
+    stage: str = "",
+    failure_kind: str = "",
+    reason: str = "",
+    error_type: str = "",
+) -> FailuresPageContext:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    filters = FailureFilterState(
+        run_path=run_path.strip(),
+        stage=stage.strip(),
+        failure_kind=failure_kind.strip(),
+        reason=reason.strip(),
+        error_type=error_type.strip(),
+    )
+    nav_items = [
+        NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}", active=True),
+        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+    ]
+
+    source_failures = sorted(
+        list(failures or []),
+        key=lambda item: (-item.updated_at_ts, item.sample_key, item.run_path),
+    )
+    filtered_failures = _filter_failures(source_failures, filters)
+    page_state: PageState = "default"
+    if not source_failures:
+        page_state = "empty"
+    elif not filtered_failures:
+        page_state = "no_results"
+
+    run_options = [
+        FailureRunOption(value=run.run_path, label=f"{run.experiment} / {run.run_id}")
+        for run in sorted(list(runs or []), key=lambda item: (item.experiment, item.run_id))
+    ]
+    counts_by_stage: dict[str, int] = {}
+    counts_by_kind: dict[str, int] = {}
+    counts_by_reason: dict[str, int] = {}
+    counts_by_error_type: dict[str, int] = {}
+    for record in filtered_failures:
+        counts_by_stage[record.stage] = counts_by_stage.get(record.stage, 0) + 1
+        counts_by_kind[record.failure_kind] = counts_by_kind.get(record.failure_kind, 0) + 1
+        counts_by_reason[record.reason] = counts_by_reason.get(record.reason, 0) + 1
+        if record.error_type:
+            counts_by_error_type[record.error_type] = counts_by_error_type.get(record.error_type, 0) + 1
+
+    return FailuresPageContext(
+        page_title=ui["failures_page"]["page_title"],
+        nav_items=nav_items,
+        filters=filters,
+        run_options=run_options,
+        failure_counts_by_stage=_count_views(
+            counts_by_stage,
+            locale=normalized_locale,
+            translate_label=translate_stage_label,
+        ),
+        failure_counts_by_kind=_count_views(
+            counts_by_kind,
+            locale=normalized_locale,
+            translate_label=translate_failure_kind,
+        ),
+        failure_counts_by_reason=_count_views(
+            counts_by_reason,
+            locale=normalized_locale,
+            translate_label=lambda key, _locale: key,
+        ),
+        failure_counts_by_error_type=_count_views(
+            counts_by_error_type,
+            locale=normalized_locale,
+            translate_label=lambda key, _locale: key,
+        ),
+        failure_records=_localized_failure_index_views(filtered_failures, locale=normalized_locale),
         page_state=page_state,
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],

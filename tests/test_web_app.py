@@ -293,6 +293,7 @@ def test_run_detail_renders_summary_and_failure_sections(tmp_path: Path) -> None
     assert "样本失败" in response.text
     assert "mask invalid" in response.text
     assert "返回运行列表" in response.text
+    assert "/failures?run_path=paper%2Fmevis_v1_main%2Frepair_retry_0426&amp;lang=zh" in response.text
 
 
 def test_run_detail_can_render_english_locale(tmp_path: Path) -> None:
@@ -305,7 +306,7 @@ def test_run_detail_can_render_english_locale(tmp_path: Path) -> None:
     assert "Run Detail" in response.text
     assert "Failure summary" in response.text
     assert "Event summary" in response.text
-    assert "Jump to failure summary" in response.text
+    assert "Failures" in response.text
     assert "Back to runs" in response.text
 
 
@@ -316,6 +317,91 @@ def test_run_detail_returns_404_for_unknown_run(tmp_path: Path) -> None:
     response = client.get("/runs/paper/mevis_v1_main/missing_run")
 
     assert response.status_code == 404
+
+
+def test_failures_page_renders_global_summary_and_records(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures")
+
+    assert response.status_code == 200
+    assert "失败" in response.text
+    assert "失败记录" in response.text
+    assert "repair_retry_0426" in response.text
+    assert "mevis/vid1/2" in response.text
+    assert "ValueError" in response.text
+    assert "mask invalid" in response.text
+    assert "查看运行详情" in response.text
+
+
+def test_failures_page_can_render_english_locale(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures?lang=en")
+
+    assert response.status_code == 200
+    assert "Failures" in response.text
+    assert "Failure records" in response.text
+    assert "View run detail" in response.text
+
+
+def test_failures_page_filters_by_run_path_and_stage(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures?run_path=paper/mevis_v1_main/repair_retry_0426&stage=stage2")
+
+    assert response.status_code == 200
+    assert "repair_retry_0426" in response.text
+    assert "mevis/vid1/2" in response.text
+    assert response.text.count("查看运行详情") == 1
+
+
+def test_failures_page_renders_empty_state_when_no_failures_exist(tmp_path: Path) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    _build_run(
+        output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+        summary={
+            "count": 2,
+            "execution_count": 2,
+            "stage": "stage2",
+            "stage2_completed": 2,
+            "stage2_failed": 0,
+            "metrics_count": 2,
+            "missing_gt": 0,
+            "J": 0.3,
+            "F": 0.5,
+            "J&F": 0.4,
+        },
+        selected=["mevis/vid1/0", "mevis/vid1/1"],
+        metrics={
+            "mevis/vid1/0": {"J": 0.2, "F": 0.4, "J&F": 0.3},
+            "mevis/vid1/1": {"J": 0.4, "F": 0.6, "J&F": 0.5},
+        },
+        log_entries=[
+            {"ts": "2026-04-29T06:00:00+00:00", "event": "run_start", "stage": "stage2"},
+            {"ts": "2026-04-29T06:00:01+00:00", "event": "stage_end", "stage": "stage2", "completed": 2, "failed": 0, "missing_gt": 0},
+        ],
+    )
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures")
+
+    assert response.status_code == 200
+    assert "暂无失败记录。" in response.text
+
+
+def test_failures_page_renders_no_results_state_when_filters_exclude_all_records(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/failures?error_type=RuntimeError")
+
+    assert response.status_code == 200
+    assert "没有失败记录符合当前筛选条件。" in response.text
 
 
 def test_cli_parser_accepts_web_subcommand() -> None:

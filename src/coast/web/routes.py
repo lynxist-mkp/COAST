@@ -10,7 +10,13 @@ from coast.reports.failures import collect_failure_records
 from coast.reports.run_validation import load_run_bundle, validate_run_bundle
 
 from .i18n import get_ui_text, normalize_locale
-from .viewmodels import build_run_detail_page_context, build_runs_page_context, localize_run_summary, localize_runs
+from .viewmodels import (
+    build_failures_page_context,
+    build_run_detail_page_context,
+    build_runs_page_context,
+    localize_run_summary,
+    localize_runs,
+)
 
 router = APIRouter()
 
@@ -113,6 +119,42 @@ async def run_detail(
     return request.app.state.templates.TemplateResponse(
         request,
         "runs/detail.html",
+        {
+            "page": context,
+            "ui": ui,
+            "locale": locale,
+        },
+    )
+
+
+@router.get("/failures", response_class=HTMLResponse)
+async def failures_index(
+    request: Request,
+    run_path: str = "",
+    stage: str = "",
+    failure_kind: str = "",
+    reason: str = "",
+    error_type: str = "",
+    lang: str = "",
+) -> HTMLResponse:
+    locale = _current_locale(request, lang)
+    ui = get_ui_text(locale)
+    service = getattr(request.app.state, "web_index_service", None)
+    snapshot = service.current_snapshot() if service is not None else None
+    context = build_failures_page_context(
+        runs=snapshot.runs if snapshot is not None else [],
+        failures=snapshot.failures if snapshot is not None else [],
+        last_indexed_at=snapshot.display_label(locale) if snapshot is not None else ui["snapshot"]["no_index"],
+        locale=locale,
+        run_path=run_path,
+        stage=stage,
+        failure_kind=failure_kind,
+        reason=reason,
+        error_type=error_type,
+    )
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "failures/index.html",
         {
             "page": context,
             "ui": ui,

@@ -10,10 +10,11 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Iterable
 
+from coast.reports.failures import collect_failure_records
 from coast.reports.run_validation import load_run_bundle, summarize_state_metrics, validate_run_bundle
 
 from .i18n import DEFAULT_LOCALE, format_snapshot_label
-from .viewmodels import RunStatusKey, RunSummaryView
+from .viewmodels import FailureIndexRecord, RunStatusKey, RunSummaryView
 
 _STATUS_LABELS: dict[RunStatusKey, str] = {
     "running": "运行中",
@@ -240,13 +241,14 @@ class RunIndexSnapshot:
     generated_at: str
     generated_at_ts: float
     runs: list[RunSummaryView]
+    failures: list[FailureIndexRecord]
 
     def display_label(self, locale: str = DEFAULT_LOCALE) -> str:
         return format_snapshot_label(locale=locale, count=len(self.runs), generated_at=self.generated_at)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "version": 1,
+            "version": 2,
             "output_root": self.output_root,
             "generated_at": self.generated_at,
             "generated_at_ts": self.generated_at_ts,
@@ -280,11 +282,29 @@ class RunIndexSnapshot:
                 }
                 for run in self.runs
             ],
+            "failures": [
+                {
+                    "run_path": record.run_path,
+                    "run_id": record.run_id,
+                    "experiment": record.experiment,
+                    "run_dir": record.run_dir,
+                    "updated_at": record.updated_at,
+                    "updated_at_ts": record.updated_at_ts,
+                    "sample_key": record.sample_key,
+                    "stage": record.stage,
+                    "failure_kind": record.failure_kind,
+                    "reason": record.reason,
+                    "error_type": record.error_type,
+                    "error_message": record.error_message,
+                    "source": record.source,
+                }
+                for record in self.failures
+            ],
         }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "RunIndexSnapshot":
-        if payload.get("version") != 1:
+        if payload.get("version") != 2:
             raise ValueError("Unsupported snapshot version")
         runs = [
             RunSummaryView(
@@ -316,11 +336,33 @@ class RunIndexSnapshot:
             )
             for item in payload.get("runs") or []
         ]
+        failure_items = payload.get("failures")
+        if not isinstance(failure_items, list):
+            raise ValueError("Snapshot is missing failure index")
+        failures = [
+            FailureIndexRecord(
+                run_path=str(item.get("run_path") or ""),
+                run_id=str(item.get("run_id") or ""),
+                experiment=str(item.get("experiment") or ""),
+                run_dir=str(item.get("run_dir") or ""),
+                updated_at=str(item.get("updated_at") or ""),
+                updated_at_ts=float(item.get("updated_at_ts") or 0.0),
+                sample_key=str(item.get("sample_key") or ""),
+                stage=str(item.get("stage") or "unknown"),
+                failure_kind=str(item.get("failure_kind") or "other"),
+                reason=str(item.get("reason") or ""),
+                error_type=str(item.get("error_type") or ""),
+                error_message=str(item.get("error_message") or ""),
+                source=str(item.get("source") or ""),
+            )
+            for item in failure_items
+        ]
         return cls(
             output_root=payload.get("output_root"),
             generated_at=str(payload.get("generated_at") or ""),
             generated_at_ts=float(payload.get("generated_at_ts") or 0.0),
             runs=runs,
+            failures=failures,
         )
 
 
@@ -369,6 +411,7 @@ class WebRunIndexService:
             generated_at=now.strftime("%Y-%m-%d %H:%M UTC"),
             generated_at_ts=now.timestamp(),
             runs=[],
+            failures=[],
         )
 
     def _discover_run_dirs(self) -> Iterable[Path]:
@@ -386,13 +429,38 @@ class WebRunIndexService:
     def _build_snapshot(self) -> RunIndexSnapshot:
         if self.output_root is None:
             return self._empty_snapshot()
-        runs = [_build_view(run_dir, output_root=self.output_root) for run_dir in self._discover_run_dirs()]
+        runs: list[RunSummaryView] = []
+        failures: list[FailureIndexRecord] = []
+        for run_dir in self._discover_run_dirs():
+            run = _build_view(run_dir, output_root=self.output_root)
+            runs.append(run)
+            failure_report = collect_failure_records(run_dir)
+            for record in failure_report.get("records") or []:
+                failures.append(
+                    FailureIndexRecord(
+                        run_path=run.run_path,
+                        run_id=run.run_id,
+                        experiment=run.experiment,
+                        run_dir=run.run_dir,
+                        updated_at=run.updated_at,
+                        updated_at_ts=run.updated_at_ts,
+                        sample_key=str(record.get("sample_key") or ""),
+                        stage=str(record.get("stage") or "unknown"),
+                        failure_kind=str(record.get("failure_kind") or "other"),
+                        reason=str(record.get("reason") or ""),
+                        error_type=str(record.get("error_type") or ""),
+                        error_message=str(record.get("error_message") or ""),
+                        source=str(record.get("source") or ""),
+                    )
+                )
+        failures.sort(key=lambda item: (-item.updated_at_ts, item.sample_key, item.run_path))
         now = datetime.now(timezone.utc)
         return RunIndexSnapshot(
             output_root=str(self.output_root),
             generated_at=now.strftime("%Y-%m-%d %H:%M UTC"),
             generated_at_ts=now.timestamp(),
             runs=runs,
+            failures=failures,
         )
 
     def _write_snapshot(self, snapshot: RunIndexSnapshot) -> None:
@@ -407,9 +475,12 @@ class WebRunIndexService:
             return snapshot
         try:
             payload = json.loads(self.cache_path.read_text())
-        except FileNotFoundError:
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
             return None
-        snapshot = RunIndexSnapshot.from_dict(payload)
+        try:
+            snapshot = RunIndexSnapshot.from_dict(payload)
+        except (TypeError, ValueError):
+            return None
         if snapshot.output_root != str(self.output_root):
             return None
         with self._lock:

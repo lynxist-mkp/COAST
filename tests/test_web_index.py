@@ -140,6 +140,99 @@ def test_index_service_builds_runs_from_real_artifacts_and_reuses_snapshot(tmp_p
     assert cached.runs[0].run_id == "stage2_eval_0428"
 
 
+def test_index_service_indexes_global_failure_records(tmp_path: Path) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    run_dir = output_root / "paper/mevis_v1_main" / "repair_retry_0426"
+    _build_run(
+        run_dir,
+        summary={
+            "count": 3,
+            "execution_count": 3,
+            "stage": "stage2",
+            "stage2_completed": 2,
+            "stage2_failed": 1,
+            "metrics_count": 2,
+            "missing_gt": 0,
+            "J": 0.2,
+            "F": 0.3,
+            "J&F": 0.25,
+        },
+        selected=["mevis/vid1/0", "mevis/vid1/1", "mevis/vid1/2"],
+        metrics={
+            "mevis/vid1/0": {"J": 0.2, "F": 0.3, "J&F": 0.25},
+            "mevis/vid1/1": {"J": 0.3, "F": 0.4, "J&F": 0.35},
+        },
+        skips={"mevis/vid1/2": "stage2_failed:ValueError:mask invalid"},
+        log_entries=[
+            {"ts": "2026-04-29T06:01:00+00:00", "event": "run_start", "stage": "stage2"},
+            {"ts": "2026-04-29T06:01:01+00:00", "event": "sample_failed", "stage": "stage2", "key": "mevis/vid1/2", "error_type": "ValueError", "error_message": "mask invalid"},
+            {"ts": "2026-04-29T06:01:02+00:00", "event": "stage_end", "stage": "stage2", "completed": 2, "failed": 1, "missing_gt": 0},
+        ],
+    )
+
+    service = WebRunIndexService(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=3600)
+    snapshot = service.refresh()
+
+    assert len(snapshot.failures) == 1
+    assert snapshot.failures[0].run_path == "paper/mevis_v1_main/repair_retry_0426"
+    assert snapshot.failures[0].run_id == "repair_retry_0426"
+    assert snapshot.failures[0].experiment == "paper/mevis_v1_main"
+    assert snapshot.failures[0].sample_key == "mevis/vid1/2"
+    assert snapshot.failures[0].stage == "stage2"
+    assert snapshot.failures[0].failure_kind == "sample_failed"
+    assert snapshot.failures[0].reason == "stage2_failed:ValueError:mask invalid"
+    assert snapshot.failures[0].error_type == "ValueError"
+    assert snapshot.failures[0].error_message == "mask invalid"
+
+
+def test_index_service_rebuilds_when_cached_snapshot_lacks_failure_index(tmp_path: Path, monkeypatch) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    run_dir = output_root / "paper/mevis_v1_main" / "repair_retry_0426"
+    _build_run(
+        run_dir,
+        summary={
+            "count": 3,
+            "execution_count": 3,
+            "stage": "stage2",
+            "stage2_completed": 2,
+            "stage2_failed": 1,
+            "metrics_count": 2,
+            "missing_gt": 0,
+        },
+        selected=["mevis/vid1/0", "mevis/vid1/1", "mevis/vid1/2"],
+        metrics={
+            "mevis/vid1/0": {"J": 0.2, "F": 0.3, "J&F": 0.25},
+            "mevis/vid1/1": {"J": 0.3, "F": 0.4, "J&F": 0.35},
+        },
+        skips={"mevis/vid1/2": "stage2_failed:ValueError:mask invalid"},
+        log_entries=[
+            {"ts": "2026-04-29T06:01:01+00:00", "event": "sample_failed", "stage": "stage2", "key": "mevis/vid1/2", "error_type": "ValueError", "error_message": "mask invalid"},
+        ],
+    )
+
+    service = WebRunIndexService(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=3600)
+    fresh = service.refresh()
+    payload = fresh.to_dict()
+    payload.pop("failures", None)
+    service.cache_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+
+    rebuilt = WebRunIndexService(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=3600)
+    calls = {"count": 0}
+    original = rebuilt._build_snapshot
+
+    def wrapped():
+        calls["count"] += 1
+        return original()
+
+    monkeypatch.setattr(rebuilt, "_build_snapshot", wrapped)
+    snapshot = rebuilt.initialize()
+
+    assert calls["count"] == 1
+    assert len(snapshot.failures) == 1
+
+
 def test_index_service_defaults_to_mainline_output_root_when_env_missing(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("COAST_OUTPUT_ROOT", raising=False)
 

@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="page-grid">
+    <section class="panel" aria-labelledby="filter-failures">
+      <div class="panel__header">
+        <div>
+          <h2 id="filter-failures">{{ ui.failures_page.filters_title }}</h2>
+          <p class="muted">{{ ui.failures_page.description }}</p>
+        </div>
+      </div>
+      <form class="filters-grid" method="get" action="/failures">
+        <input type="hidden" name="lang" value="{{ locale }}">
+        <label>
+          {{ ui.failures_page.run }}
+          <select name="run_path">
+            <option value="">{{ ui.filters.all }}</option>
+            {% for option in page.run_options %}
+              <option value="{{ option.value }}" {% if page.filters.run_path == option.value %}selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          {{ ui.filters.stage }}
+          <select name="stage">
+            <option value="">{{ ui.filters.all }}</option>
+            <option value="stage1" {% if page.filters.stage == "stage1" %}selected{% endif %}>{{ ui.filters.stage1 }}</option>
+            <option value="stage2" {% if page.filters.stage == "stage2" %}selected{% endif %}>{{ ui.filters.stage2 }}</option>
+          </select>
+        </label>
+        <label>
+          {{ ui.failures_page.failure_kind }}
+          <select name="failure_kind">
+            <option value="">{{ ui.filters.all }}</option>
+            <option value="sample_failed" {% if page.filters.failure_kind == "sample_failed" %}selected{% endif %}>{{ ui.failure_kinds.sample_failed }}</option>
+            <option value="sample_skipped" {% if page.filters.failure_kind == "sample_skipped" %}selected{% endif %}>{{ ui.failure_kinds.sample_skipped }}</option>
+            <option value="sample_repair_failed" {% if page.filters.failure_kind == "sample_repair_failed" %}selected{% endif %}>{{ ui.failure_kinds.sample_repair_failed }}</option>
+          </select>
+        </label>
+        <label>
+          {{ ui.failures_page.reason }}
+          <input type="text" name="reason" value="{{ page.filters.reason }}">
+        </label>
+        <label>
+          {{ ui.failures_page.error_type }}
+          <input type="text" name="error_type" value="{{ page.filters.error_type }}">
+        </label>
+      </form>
+    </section>
+
+    {% if page.page_state == "empty" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.failures_page.empty_title }}</h3>
+        <p>{{ ui.failures_page.empty_body }}</p>
+      </section>
+    {% elif page.page_state == "no_results" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.failures_page.no_results_title }}</h3>
+        <p>{{ ui.failures_page.no_results_body }}</p>
+        <a class="inline-link" href="/failures?lang={{ locale }}">{{ ui.failures_page.clear_filters }}</a>
+      </section>
+    {% else %}
+      <div class="content-grid">
+        <section class="panel">
+          <div class="panel__header">
+            <div>
+              <h3>{{ ui.failures_page.summary_title }}</h3>
+            </div>
+          </div>
+
+          <div class="detail-boundaries">
+            <h4>{{ ui.filters.stage }}</h4>
+            <dl class="summary-list">
+              {% for item in page.failure_counts_by_stage %}
+                <div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
+              {% else %}
+                <div><dt>{{ ui.detail.no_failures }}</dt><dd>—</dd></div>
+              {% endfor %}
+            </dl>
+
+            <h4>{{ ui.failures_page.failure_kind }}</h4>
+            <dl class="summary-list">
+              {% for item in page.failure_counts_by_kind %}
+                <div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
+              {% else %}
+                <div><dt>{{ ui.detail.no_failures }}</dt><dd>—</dd></div>
+              {% endfor %}
+            </dl>
+
+            <h4>{{ ui.failures_page.reason }}</h4>
+            <dl class="summary-list">
+              {% for item in page.failure_counts_by_reason %}
+                <div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
+              {% else %}
+                <div><dt>{{ ui.detail.no_failures }}</dt><dd>—</dd></div>
+              {% endfor %}
+            </dl>
+
+            <h4>{{ ui.failures_page.error_type }}</h4>
+            <dl class="summary-list">
+              {% for item in page.failure_counts_by_error_type %}
+                <div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
+              {% else %}
+                <div><dt>{{ ui.detail.no_failures }}</dt><dd>—</dd></div>
+              {% endfor %}
+            </dl>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel__header">
+            <div>
+              <h3>{{ ui.failures_page.records_title }}</h3>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>{{ ui.failures_page.run }}</th>
+                  <th>{{ ui.failures_page.sample_key }}</th>
+                  <th>{{ ui.filters.stage }}</th>
+                  <th>{{ ui.failures_page.failure_kind }}</th>
+                  <th>{{ ui.failures_page.reason }}</th>
+                  <th>{{ ui.failures_page.error_type }}</th>
+                  <th>{{ ui.failures_page.error_message }}</th>
+                  <th>{{ ui.failures_page.source }}</th>
+                  <th>{{ ui.failures_page.action }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for record in page.failure_records %}
+                  <tr>
+                    <td>
+                      <div class="metric-stack">
+                        <strong>{{ record.run_id }}</strong>
+                        <span>{{ record.experiment }}</span>
+                      </div>
+                    </td>
+                    <td class="mono">{{ record.sample_key }}</td>
+                    <td>{{ record.stage }}</td>
+                    <td>{{ record.failure_kind }}</td>
+                    <td class="mono">{{ record.reason }}</td>
+                    <td>{{ record.error_type or "—" }}</td>
+                    <td>{{ record.error_message or "—" }}</td>
+                    <td>{{ record.source or "—" }}</td>
+                    <td><a class="inline-link" href="{{ record.run_detail_href }}">{{ ui.failures_page.view_run_detail }}</a></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}
