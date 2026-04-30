@@ -404,6 +404,98 @@ def test_failures_page_renders_no_results_state_when_filters_exclude_all_records
     assert "没有失败记录符合当前筛选条件。" in response.text
 
 
+def test_compare_page_prompts_for_two_runs_by_default(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/compare")
+
+    assert response.status_code == 200
+    assert "对比" in response.text
+    assert "至少选择 2 个运行后才会显示正式对比结果。" in response.text
+
+
+def test_compare_page_can_render_english_locale(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get("/compare?lang=en")
+
+    assert response.status_code == 200
+    assert "Compare" in response.text
+    assert "Select at least 2 runs to render a comparison." in response.text
+
+
+def test_compare_page_renders_diff_table_for_two_runs(tmp_path: Path) -> None:
+    output_root, cache_root = _build_sample_app(tmp_path)
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get(
+        "/compare?run_path=paper/mevis_v1_main/stage2_eval_0428&run_path=paper/mevis_v1_main/repair_retry_0426"
+    )
+
+    assert response.status_code == 200
+    assert "stage2_eval_0428" in response.text
+    assert "repair_retry_0426" in response.text
+    assert "J&amp;F" in response.text
+    assert "metrics_count" in response.text
+    assert "cache_hits" in response.text
+    assert "sample_repair_failed" in response.text
+
+
+def test_compare_page_warns_when_selected_runs_are_not_directly_comparable(tmp_path: Path) -> None:
+    output_root = tmp_path / "runs"
+    cache_root = tmp_path / "cache"
+    _build_run(
+        output_root / "paper/mevis_v1_main" / "stage1_smoke_0428",
+        summary={
+            "count": 1,
+            "execution_count": 1,
+            "stage": "stage1",
+            "stage1_completed": 1,
+            "metrics_count": 0,
+            "missing_gt": 0,
+            "scoring_mode": "qframe",
+        },
+        selected=["mevis/vid1/0"],
+        metrics={},
+        log_entries=[
+            {"ts": "2026-04-29T04:00:00+00:00", "event": "run_start", "stage": "stage1"},
+            {"ts": "2026-04-29T04:00:01+00:00", "event": "stage_end", "stage": "stage1", "completed": 1, "failed": 0, "missing_gt": 0},
+        ],
+    )
+    _build_run(
+        output_root / "paper/mevis_v1_main" / "stage2_eval_0428",
+        summary={
+            "count": 1,
+            "execution_count": 1,
+            "stage": "stage2",
+            "stage2_completed": 1,
+            "metrics_count": 1,
+            "missing_gt": 0,
+            "stage2_backend": "sa2va",
+            "scoring_mode": "qframe",
+            "J": 0.2,
+            "F": 0.4,
+            "J&F": 0.3,
+        },
+        selected=["mevis/vid1/0"],
+        metrics={"mevis/vid1/0": {"J": 0.2, "F": 0.4, "J&F": 0.3}},
+        log_entries=[
+            {"ts": "2026-04-29T05:00:00+00:00", "event": "run_start", "stage": "stage2"},
+            {"ts": "2026-04-29T05:00:01+00:00", "event": "stage_end", "stage": "stage2", "completed": 1, "failed": 0, "missing_gt": 0},
+        ],
+    )
+    client = TestClient(create_app(output_root=output_root, cache_root=cache_root, refresh_interval_seconds=0))
+
+    response = client.get(
+        "/compare?run_path=paper/mevis_v1_main/stage1_smoke_0428&run_path=paper/mevis_v1_main/stage2_eval_0428"
+    )
+
+    assert response.status_code == 200
+    assert "这些运行的 stage、backend 或 scoring mode 不一致，仅供参考比较。" in response.text
+
+
 def test_cli_parser_accepts_web_subcommand() -> None:
     parser = build_parser()
 

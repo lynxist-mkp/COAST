@@ -16,7 +16,7 @@ from .i18n import (
 )
 
 RunStatusKey = Literal["running", "complete", "incomplete", "issue"]
-PageState = Literal["default", "empty", "no_results"]
+PageState = Literal["default", "empty", "no_results", "selection_required"]
 
 _TIME_RANGE_SECONDS = {
     "24h": 24 * 60 * 60,
@@ -214,6 +214,33 @@ class FailuresPageContext:
     locale: str
 
 
+@dataclass(frozen=True)
+class CompareFilterState:
+    run_paths: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CompareRow:
+    label: str
+    values: list[str]
+    differs: bool = False
+
+
+@dataclass(frozen=True)
+class ComparePageContext:
+    page_title: str
+    nav_items: list[NavItem]
+    filters: CompareFilterState
+    run_options: list[FailureRunOption]
+    selected_runs: list[RunSummaryView]
+    rows: list[CompareRow]
+    warnings: list[str]
+    page_state: PageState
+    last_indexed_at: str
+    export_label: str
+    locale: str
+
+
 def _matches_time_range(run: RunSummaryView, time_range: str) -> bool:
     seconds = _TIME_RANGE_SECONDS.get(time_range)
     if seconds is None or seconds <= 0:
@@ -362,7 +389,7 @@ def build_run_detail_page_context(
     nav_items = [
         NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["run_detail"], href=f"/runs/{run.run_path}?lang={normalized_locale}", active=True),
-        NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(
             label=ui["nav"]["failures"],
             href=f"/failures?run_path={quote(run.run_path, safe='')}&lang={normalized_locale}",
@@ -438,7 +465,7 @@ def build_runs_page_context(
     nav_items = [
         NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}", active=True),
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
-        NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
     ]
@@ -505,7 +532,7 @@ def build_failures_page_context(
     nav_items = [
         NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
-        NavItem(label=ui["nav"]["compare"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}"),
         NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}", active=True),
         NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
     ]
@@ -563,6 +590,111 @@ def build_failures_page_context(
         ),
         failure_records=_localized_failure_index_views(filtered_failures, locale=normalized_locale),
         page_state=page_state,
+        last_indexed_at=last_indexed_at,
+        export_label=ui["topbar"]["export_summary"],
+        locale=normalized_locale,
+    )
+
+
+def build_compare_page_context(
+    *,
+    runs: list[RunSummaryView] | None = None,
+    failures: list[FailureIndexRecord] | None = None,
+    last_indexed_at: str = "No index available yet",
+    locale: str = "zh",
+    run_paths: list[str] | None = None,
+) -> ComparePageContext:
+    normalized_locale = normalize_locale(locale)
+    ui = get_ui_text(normalized_locale)
+    source_runs = list(runs or [])
+    run_options = [
+        FailureRunOption(value=run.run_path, label=f"{run.experiment} / {run.run_id}")
+        for run in sorted(source_runs, key=lambda item: (item.experiment, item.run_id))
+    ]
+    selected_paths = [path for path in (run_paths or []) if path]
+    selected_runs = [run for run in source_runs if run.run_path in selected_paths]
+    nav_items = [
+        NavItem(label=ui["nav"]["runs"], href=f"/runs?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["run_detail"], href="#", disabled=True),
+        NavItem(label=ui["nav"]["compare"], href=f"/compare?lang={normalized_locale}", active=True),
+        NavItem(label=ui["nav"]["failures"], href=f"/failures?lang={normalized_locale}"),
+        NavItem(label=ui["nav"]["sample_review"], href="#", disabled=True),
+    ]
+
+    if not source_runs:
+        return ComparePageContext(
+            page_title=ui["compare_page"]["page_title"],
+            nav_items=nav_items,
+            filters=CompareFilterState(run_paths=selected_paths),
+            run_options=run_options,
+            selected_runs=[],
+            rows=[],
+            warnings=[],
+            page_state="empty",
+            last_indexed_at=last_indexed_at,
+            export_label=ui["topbar"]["export_summary"],
+            locale=normalized_locale,
+        )
+
+    if len(selected_runs) < 2:
+        return ComparePageContext(
+            page_title=ui["compare_page"]["page_title"],
+            nav_items=nav_items,
+            filters=CompareFilterState(run_paths=selected_paths),
+            run_options=run_options,
+            selected_runs=selected_runs,
+            rows=[],
+            warnings=[],
+            page_state="selection_required",
+            last_indexed_at=last_indexed_at,
+            export_label=ui["topbar"]["export_summary"],
+            locale=normalized_locale,
+        )
+
+    localized_runs = [localize_run_summary(run, normalized_locale) for run in selected_runs]
+    failure_records = [record for record in list(failures or []) if record.run_path in selected_paths]
+
+    def failure_count(run_path: str, *, stage: str | None = None, kind: str | None = None) -> int:
+        return sum(
+            1
+            for record in failure_records
+            if record.run_path == run_path
+            and (stage is None or record.stage == stage)
+            and (kind is None or record.failure_kind == kind)
+        )
+
+    rows = [
+        CompareRow(label="J", values=[f"{run.j_score:.3f}" for run in localized_runs]),
+        CompareRow(label="F", values=[f"{run.f_score:.3f}" for run in localized_runs]),
+        CompareRow(label="J&F", values=[f"{run.jf_score:.3f}" for run in localized_runs]),
+        CompareRow(label="metrics_count", values=[str(run.metrics_count) for run in localized_runs]),
+        CompareRow(label="selected_count", values=[str(run.selected_count) for run in localized_runs]),
+        CompareRow(label="completed_count", values=[str(run.completed_count) for run in localized_runs]),
+        CompareRow(label="missing_gt", values=[str(run.missing_gt) for run in localized_runs]),
+        CompareRow(label="cache_hits", values=[str(run.cache_hits) for run in localized_runs]),
+        CompareRow(label="cache_misses", values=[str(run.cache_misses) for run in localized_runs]),
+        CompareRow(label="stage1_failures", values=[str(failure_count(run.run_path, stage="stage1")) for run in selected_runs]),
+        CompareRow(label="stage2_failures", values=[str(failure_count(run.run_path, stage="stage2")) for run in selected_runs]),
+        CompareRow(
+            label="sample_repair_failed",
+            values=[str(failure_count(run.run_path, kind="sample_repair_failed")) for run in selected_runs],
+        ),
+    ]
+    rows = [CompareRow(label=row.label, values=row.values, differs=len(set(row.values)) > 1) for row in rows]
+
+    warnings: list[str] = []
+    if len({run.stage for run in selected_runs}) > 1 or len({run.backend for run in selected_runs}) > 1 or len({run.scoring_mode for run in selected_runs}) > 1:
+        warnings.append(ui["compare_page"]["incomparable_warning"])
+
+    return ComparePageContext(
+        page_title=ui["compare_page"]["page_title"],
+        nav_items=nav_items,
+        filters=CompareFilterState(run_paths=selected_paths),
+        run_options=run_options,
+        selected_runs=localized_runs,
+        rows=rows,
+        warnings=warnings,
+        page_state="default",
         last_indexed_at=last_indexed_at,
         export_label=ui["topbar"]["export_summary"],
         locale=normalized_locale,

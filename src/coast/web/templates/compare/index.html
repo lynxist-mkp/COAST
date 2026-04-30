@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="page-grid">
+    <section class="panel">
+      <div class="panel__header">
+        <div>
+          <h2>{{ ui.compare_page.title }}</h2>
+          <p class="muted">{{ ui.compare_page.description }}</p>
+        </div>
+      </div>
+      <form class="filters-grid" method="get" action="/compare">
+        <input type="hidden" name="lang" value="{{ locale }}">
+        <label>
+          {{ ui.compare_page.select_runs }}
+          <select name="run_path" multiple size="{{ 6 if page.run_options|length > 6 else page.run_options|length or 2 }}">
+            {% for option in page.run_options %}
+              <option value="{{ option.value }}" {% if option.value in page.filters.run_paths %}selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </form>
+    </section>
+
+    {% if page.page_state == "empty" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.compare_page.empty_title }}</h3>
+        <p>{{ ui.compare_page.empty_body }}</p>
+      </section>
+    {% elif page.page_state == "selection_required" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.compare_page.selection_required_title }}</h3>
+        <p>{{ ui.compare_page.selection_required_body }}</p>
+      </section>
+    {% else %}
+      <div class="content-grid">
+        <section class="panel">
+          {% if page.warnings %}
+            <div class="detail-issues" style="margin-bottom: 1.2rem;">
+              <h3 style="font-size: 1.05rem;">{{ ui.compare_page.warnings_title }}</h3>
+              <ul>
+                {% for warning in page.warnings %}
+                  <li>{{ warning }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endif %}
+
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>{{ ui.compare_page.field }}</th>
+                  {% for run in page.selected_runs %}
+                    <th>{{ run.run_id }}</th>
+                  {% endfor %}
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in page.rows %}
+                  <tr{% if row.differs %} class="run-row is-selected"{% endif %}>
+                    <td class="mono">{{ row.label }}</td>
+                    {% for value in row.values %}
+                      <td class="mono">{{ value }}</td>
+                    {% endfor %}
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

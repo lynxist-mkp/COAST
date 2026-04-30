@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Request
+from fastapi import Query
 from fastapi.responses import HTMLResponse
 from fastapi import HTTPException
 
@@ -11,6 +12,7 @@ from coast.reports.run_validation import load_run_bundle, validate_run_bundle
 
 from .i18n import get_ui_text, normalize_locale
 from .viewmodels import (
+    build_compare_page_context,
     build_failures_page_context,
     build_run_detail_page_context,
     build_runs_page_context,
@@ -155,6 +157,34 @@ async def failures_index(
     return request.app.state.templates.TemplateResponse(
         request,
         "failures/index.html",
+        {
+            "page": context,
+            "ui": ui,
+            "locale": locale,
+        },
+    )
+
+
+@router.get("/compare", response_class=HTMLResponse)
+async def compare_index(
+    request: Request,
+    run_path: list[str] = Query(default=[]),
+    lang: str = "",
+) -> HTMLResponse:
+    locale = _current_locale(request, lang)
+    ui = get_ui_text(locale)
+    service = getattr(request.app.state, "web_index_service", None)
+    snapshot = service.current_snapshot() if service is not None else None
+    context = build_compare_page_context(
+        runs=snapshot.runs if snapshot is not None else [],
+        failures=snapshot.failures if snapshot is not None else [],
+        last_indexed_at=snapshot.display_label(locale) if snapshot is not None else ui["snapshot"]["no_index"],
+        locale=locale,
+        run_paths=run_path,
+    )
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "compare/index.html",
         {
             "page": context,
             "ui": ui,

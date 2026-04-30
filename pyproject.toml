@@ -50,6 +50,7 @@ include = ["coast", "coast.*", "third_parts", "third_parts.*"]
     "web/static/*.css",
     "web/static/*.js",
     "web/templates/*.html",
+    "web/templates/compare/*.html",
     "web/templates/failures/*.html",
     "web/templates/partials/*.html",
     "web/templates/runs/*.html",

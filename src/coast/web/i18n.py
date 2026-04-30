@@ -166,6 +166,19 @@ _EN_UI: dict[str, Any] = {
         "no_results_body": "Try clearing one or more filters to inspect the available failure records.",
         "clear_filters": "Clear filters",
     },
+    "compare_page": {
+        "page_title": "Compare",
+        "title": "Compare",
+        "description": "Select 2 or more runs to compare key metrics, completion, cache, and failure structure.",
+        "select_runs": "Select runs",
+        "field": "Field",
+        "selection_required_title": "Compare",
+        "selection_required_body": "Select at least 2 runs to render a comparison.",
+        "empty_title": "No indexed runs available.",
+        "empty_body": "Point COAST Web at a run output root before using Compare.",
+        "warnings_title": "Comparison warnings",
+        "incomparable_warning": "These runs differ in stage, backend, or scoring mode and are only suitable for reference comparison.",
+    },
 }
 
 _ZH_UI: dict[str, Any] = {
@@ -327,6 +340,19 @@ _ZH_UI: dict[str, Any] = {
         "no_results_title": "没有失败记录符合当前筛选条件。",
         "no_results_body": "请清除部分筛选条件后重试。",
         "clear_filters": "清除筛选",
+    },
+    "compare_page": {
+        "page_title": "对比",
+        "title": "对比",
+        "description": "选择 2 个或更多运行，对比关键指标、完成度、缓存和失败结构。",
+        "select_runs": "选择运行",
+        "field": "字段",
+        "selection_required_title": "对比",
+        "selection_required_body": "至少选择 2 个运行后才会显示正式对比结果。",
+        "empty_title": "暂无可用于对比的已索引运行。",
+        "empty_body": "请先把 COAST Web 指向运行输出根目录，再使用对比页。",
+        "warnings_title": "对比提示",
+        "incomparable_warning": "这些运行的 stage、backend 或 scoring mode 不一致，仅供参考比较。",
     },
 }
 
