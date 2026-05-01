@@ -184,6 +184,44 @@ def _prepare_image_inputs(processor: Any, images: Sequence[Any], device: Any) ->
     return processed.to(device) if hasattr(processed, "to") else processed
 
 
+def _prepare_image_inputs_parallel(
+    processor: Any, images: Sequence[Any], device: Any, max_workers: int = 0
+) -> Any:
+    """Like _prepare_image_inputs but parallelizes per-image processing via threads.
+
+    The CLIP processor's built-in batching path processes images sequentially
+    on CPU (resize, normalize, to-tensor).  Each image is independent so we
+    partition the work across threads and stack the results on GPU.
+    """
+    import os
+    import torch
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not images:
+        raise ValueError("No images to process")
+
+    # Single-image processing is cheap – only batch when there are many images
+    if len(images) <= 16:
+        return _prepare_image_inputs(processor, images, device)
+
+    workers = max_workers or min(os.cpu_count() or 4, len(images))
+    chunk_size = max(1, (len(images) + workers - 1) // workers)
+    chunks = [images[i : i + chunk_size] for i in range(0, len(images), chunk_size)]
+
+    def _process_chunk(chunk: list[Any]) -> Any:
+        return _prepare_image_inputs(processor, chunk, device)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        chunk_results = list(pool.map(_process_chunk, chunks))
+
+    if isinstance(chunk_results[0], dict):
+        combined: dict[str, Any] = {}
+        for key in chunk_results[0]:
+            combined[key] = torch.cat([c[key] for c in chunk_results], dim=0)
+        return combined
+    return torch.cat(chunk_results, dim=0)
+
+
 def _mosaic_images(images: Sequence[Any], groups: Sequence[tuple[int, list[int]]]) -> list[tuple[int, Any]]:
     if not groups:
         return []
@@ -257,6 +295,141 @@ def score_images_with_longclip(
     return score_maps
 
 
+def _load_sample_for_batch(
+    batch_idx: int,
+    sample: SampleEntry,
+    clauses: list[str],
+    frame_indices: list[int],
+    method: MethodConfig,
+) -> tuple[int, list[str], list[int], list[tuple[int, Any]]] | None:
+    images = _load_images(sample, frame_indices)
+    if not images:
+        return None
+    groups = build_mosaic_groups(
+        list(range(len(images))),
+        method.tsg_mosaic_size,
+        method.tsg_mosaic_mode,
+        total_frames=len(images),
+        mosaic_radius=method.tsg_mosaic_radius,
+    )
+    mosaics = _mosaic_images(images, groups)
+    if not mosaics:
+        return None
+    return (batch_idx, list(clauses), list(frame_indices), mosaics)
+
+
+def score_images_with_longclip_batched(
+    *,
+    samples_inputs: list[tuple[SampleEntry, list[str], list[int]]],
+    method: MethodConfig,
+    longclip_root: Path,
+    checkpoint: Path,
+) -> list[dict[str, dict[int, float]]]:
+    import torch
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not samples_inputs:
+        return []
+
+    module, model, processor, device = load_longclip_components(longclip_root, checkpoint)
+
+    # Parallel image loading + mosaic building (I/O and PIL bound, GIL-releasing)
+    worker_count = min(len(samples_inputs), os.cpu_count() or 4)
+    per_sample_results: list[tuple[int, list[str], list[int], list[tuple[int, Any]]] | None]
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [
+            pool.submit(
+                _load_sample_for_batch,
+                batch_idx,
+                sample,
+                clauses,
+                frame_indices,
+                method,
+            )
+            for batch_idx, (sample, clauses, frame_indices) in enumerate(samples_inputs)
+        ]
+        per_sample_results = [f.result() for f in futures]
+
+    all_clauses: list[str] = []
+    all_mosaics: list[tuple[int, Any]] = []
+    mappings: list[SampleBatchMapping] = []
+
+    for loaded in per_sample_results:
+        if loaded is None:
+            continue
+        batch_idx, clauses, frame_indices, mosaics = loaded
+
+        clause_start = len(all_clauses)
+        mosaic_start = len(all_mosaics)
+        all_clauses.extend(clauses)
+        all_mosaics.extend(mosaics)
+        mappings.append(
+            SampleBatchMapping(
+                sample_idx=batch_idx,
+                clause_slice=slice(clause_start, len(all_clauses)),
+                mosaic_slice=slice(mosaic_start, len(all_mosaics)),
+                frame_indices=frame_indices,
+                clauses=clauses,
+            )
+        )
+
+    # Reconstruct empty results for samples with no images
+    result_by_idx: dict[int, dict[str, dict[int, float]]] = {}
+    for i, loaded in enumerate(per_sample_results):
+        if loaded is None:
+            _sample, clauses, _frame_indices = samples_inputs[i]
+            result_by_idx[i] = {clause: {} for clause in clauses}
+
+    if not all_mosaics:
+        return [result_by_idx.get(i, {c: {} for c in clauses}) for i, (_s, clauses, _fi) in enumerate(samples_inputs)]
+
+    with torch.inference_mode():
+        text_tokens = module.tokenize(all_clauses).to(device)
+        text_features = model.encode_text(text_tokens)
+        text_features = torch.nn.functional.normalize(text_features, dim=-1)
+
+        mosaic_images = [image for _, image in all_mosaics]
+        image_inputs = _prepare_image_inputs_parallel(processor, mosaic_images, device)
+        if isinstance(image_inputs, dict):
+            image_tensor = image_inputs.get("pixel_values")
+            if image_tensor is None:
+                image_tensor = image_inputs.get("image")
+            image_features = (
+                model.encode_image(image_tensor) if image_tensor is not None else model.encode_image(**image_inputs)
+            )
+        else:
+            image_features = model.encode_image(image_inputs)
+        image_features = torch.nn.functional.normalize(image_features, dim=-1)
+
+        logits = text_features @ image_features.T
+        probs = torch.softmax(logits, dim=1)
+
+    for mapping in mappings:
+        cs = mapping.clause_slice
+        ms = mapping.mosaic_slice
+        if cs.start == cs.stop or ms.start == ms.stop:
+            result_by_idx[mapping.sample_idx] = {clause: {} for clause in mapping.clauses}
+            continue
+
+        score_maps: dict[str, dict[int, float]] = {}
+        for local_clause_idx in range(cs.stop - cs.start):
+            clause = mapping.clauses[local_clause_idx]
+            global_clause_idx = cs.start + local_clause_idx
+            score_map: dict[int, float] = {}
+            for local_mosaic_idx in range(ms.stop - ms.start):
+                global_mosaic_idx = ms.start + local_mosaic_idx
+                _center_pos, _mosaic_img = all_mosaics[global_mosaic_idx]
+                score_map[int(mapping.frame_indices[_center_pos])] = float(
+                    probs[global_clause_idx, global_mosaic_idx].item()
+                )
+            if method.qframe_interp and len(score_map) >= 2:
+                score_map = _interpolate_scores(score_map, [int(idx) for idx in mapping.frame_indices])
+            score_maps[str(clause)] = score_map
+        result_by_idx[mapping.sample_idx] = score_maps
+
+    return [result_by_idx.get(i, {c: {} for c in clauses}) for i, (_s, clauses, _fi) in enumerate(samples_inputs)]
+
+
 def _interpolate_scores(score_map: dict[int, float], frame_indices: list[int]) -> dict[int, float]:
     sorted_items = sorted(score_map.items())
     if len(sorted_items) == 1:
@@ -276,6 +449,15 @@ def _interpolate_scores(score_map: dict[int, float], frame_indices: list[int]) -
             ratio = (idx - left[0]) / (right[0] - left[0])
             interpolated[idx] = float(left[1] + ratio * (right[1] - left[1]))
     return interpolated
+
+
+@dataclass
+class SampleBatchMapping:
+    sample_idx: int
+    clause_slice: slice
+    mosaic_slice: slice
+    frame_indices: list[int]
+    clauses: list[str]
 
 
 @dataclass
@@ -309,15 +491,30 @@ class QFrameScorer:
             longclip_root=self.longclip_root,
             checkpoint=self.checkpoint,
         )
+    def score_samples_batch(
+        self,
+        *,
+        samples: list[tuple[SampleEntry, list[str], list[int]]],
+    ) -> list[dict[str, dict[int, float]]]:
+        validate_longclip_repo(self.longclip_root)
+        validate_longclip_checkpoint(self.checkpoint)
+        return score_images_with_longclip_batched(
+            samples_inputs=samples,
+            method=self.method,
+            longclip_root=self.longclip_root,
+            checkpoint=self.checkpoint,
+        )
 
 
 __all__ = [
     "DEFAULT_LONGCLIP_ROOT",
     "QFrameScorer",
+    "SampleBatchMapping",
     "ensure_runtime_available",
     "release_longclip_components",
     "resolve_longclip_checkpoint",
     "resolve_longclip_root",
+    "score_images_with_longclip_batched",
     "validate_longclip_checkpoint",
     "validate_longclip_repo",
 ]

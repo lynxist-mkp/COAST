@@ -75,6 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-cache", action="store_true", help="Disable the global stage2 cache.")
     run.add_argument("--refresh-cache", action="store_true", help="Recompute and overwrite cache entries touched by this run.")
     run.add_argument("--retry-mode", choices=["none", "failed", "missing"], default="none", help="Retry only failed or missing stage2 samples from the existing run.")
+    run.add_argument("--sam2-parallel-workers", type=int, default=None, help="Number of parallel SAM2 workers (0=sequential, -1=auto). Default: 0.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
 
     sweep = sub.add_parser("sweep", help="Resolve a sweep config.")
@@ -342,6 +343,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         runtime_overrides["scoring_mode"] = args.scoring_mode
     if args.scores_file:
         runtime_overrides["scores_file"] = args.scores_file
+    if args.sam2_parallel_workers is not None:
+        runtime_overrides["sam2_parallel_workers"] = args.sam2_parallel_workers
     if runtime_overrides:
         cfg = replace(cfg, runtime=replace(cfg.runtime, **runtime_overrides))
     if args.dry_run:
@@ -866,6 +869,11 @@ def _run_stage2_samples_cached(
         return segmenter
 
     try:
+        # Pass 1: collect pending samples. Cache hits are resolved inline;
+        # cache misses are queued for batch scoring when the scorer supports it.
+        PendingEntry = tuple  # (sample, key, clause_resolution, frame_indices, qframe_fp)
+        pending_scoring: list[PendingEntry] = []
+
         for sample in samples:
             key = sample_key(sample)
             status = _stage2_sample_status(
@@ -889,8 +897,7 @@ def _run_stage2_samples_cached(
             if status == "result_only" and cfg.runtime.resume:
                 result_only_samples.append(sample)
                 continue
-            # Batch pass 1: score remaining samples first. This keeps LongCLIP work separate
-            # from Sa2VA/SAM2 and makes cache warmup observable in summary counters.
+
             try:
                 clause_resolution = resolve_stage1_clauses(sample, method=cfg.method, chunker_runner=chunker_runner)
                 frame_indices = select_sampled_positions(len(sample.frame_names), cfg.method.tsg_stride, cfg.method.tsg_max_samples)
@@ -912,40 +919,176 @@ def _run_stage2_samples_cached(
                 )
                 if score_payload and score_payload.get("scores") is not None:
                     score_maps = _scores_from_json(score_payload["scores"])
-                else:
-                    score_maps = _score_sample_for_cache(
-                        get_scorer(),
-                        sample=sample,
-                        clauses=clause_resolution.clauses,
-                        frame_indices=frame_indices,
-                    )
-                    cache.write_json(
-                        "qframe_scores",
-                        qframe_fp,
+                    contexts.append(
                         {
-                            "fingerprint": qframe_fp,
-                            "sample_key": key,
+                            "sample": sample,
+                            "key": key,
                             "clauses": clause_resolution.clauses,
+                            "structured_clauses": clause_resolution.structured_clauses,
+                            "clause_source": clause_resolution.clause_source,
                             "frame_indices": frame_indices,
-                            "scores": _scores_to_json(score_maps),
+                            "score_maps": score_maps,
+                            "qframe_fp": qframe_fp,
                         },
-                )
-                contexts.append(
-                    {
-                        "sample": sample,
-                        "key": key,
-                        "clauses": clause_resolution.clauses,
-                        "structured_clauses": clause_resolution.structured_clauses,
-                        "clause_source": clause_resolution.clause_source,
-                        "frame_indices": frame_indices,
-                        "score_maps": score_maps,
-                        "qframe_fp": qframe_fp,
-                    },
-                )
+                    )
+                else:
+                    pending_scoring.append((sample, key, clause_resolution, frame_indices, qframe_fp))
             except Exception as exc:
                 state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
                 stage1_failed += 1
                 stage2_failed += 1
+
+        # Pass 2: batch-score pending samples. QFrameScorer supports true
+        # multi-sample batching; other scorers fall back to one-at-a-time.
+        if pending_scoring:
+            scorer = get_scorer()
+            use_batch = scoring_mode == "qframe" and hasattr(scorer, "score_samples_batch")
+            if use_batch:
+                batch_size = cfg.runtime.scoring_batch_size
+                if batch_size <= 0:
+                    try:
+                        from coast.env.gpu_monitor import (
+                            compute_safe_batch_size,
+                            estimate_per_sample_memory,
+                            get_gpu_free_memory,
+                            LONGCLIP_MODEL_BYTES,
+                        )
+
+                        free_bytes = get_gpu_free_memory()
+                        per_sample_costs = [
+                            estimate_per_sample_memory(
+                                frame_count=len(frame_indices),
+                                clause_count=len(clause_resolution.clauses),
+                                mosaic_size=cfg.method.tsg_mosaic_size,
+                            )
+                            for _sample, _key, clause_resolution, frame_indices, _fp in pending_scoring
+                        ]
+                        batch_size = compute_safe_batch_size(
+                            per_sample_costs,
+                            free_bytes,
+                            LONGCLIP_MODEL_BYTES,
+                            safety_factor=cfg.runtime.scoring_mem_safety_factor,
+                        )
+                    except Exception:
+                        batch_size = 1
+                _append_run_log(
+                    run_log,
+                    "batch_scoring",
+                    stage="qframe_scores",
+                    batch_size=batch_size,
+                    pending_count=len(pending_scoring),
+                )
+                for batch_start in range(0, len(pending_scoring), batch_size):
+                    batch = pending_scoring[batch_start : batch_start + batch_size]
+                    batch_inputs = [
+                        (sample, list(clause_resolution.clauses), list(frame_indices))
+                        for sample, _key, clause_resolution, frame_indices, _fp in batch
+                    ]
+                    try:
+                        batch_scores = scorer.score_samples_batch(samples=batch_inputs)
+                    except Exception:
+                        # Fall back to one-at-a-time on batch failure
+                        for entry in batch:
+                            sample, key, clause_resolution, frame_indices, qframe_fp = entry
+                            try:
+                                score_maps = _score_sample_for_cache(
+                                    scorer,
+                                    sample=sample,
+                                    clauses=list(clause_resolution.clauses),
+                                    frame_indices=list(frame_indices),
+                                )
+                            except Exception as exc:
+                                state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                                stage1_failed += 1
+                                stage2_failed += 1
+                                continue
+                            cache.write_json(
+                                "qframe_scores",
+                                qframe_fp,
+                                {
+                                    "fingerprint": qframe_fp,
+                                    "sample_key": key,
+                                    "clauses": clause_resolution.clauses,
+                                    "frame_indices": frame_indices,
+                                    "scores": _scores_to_json(score_maps),
+                                },
+                            )
+                            contexts.append(
+                                {
+                                    "sample": sample,
+                                    "key": key,
+                                    "clauses": clause_resolution.clauses,
+                                    "structured_clauses": clause_resolution.structured_clauses,
+                                    "clause_source": clause_resolution.clause_source,
+                                    "frame_indices": frame_indices,
+                                    "score_maps": score_maps,
+                                    "qframe_fp": qframe_fp,
+                                },
+                            )
+                        continue
+                    for idx, (entry, score_maps) in enumerate(zip(batch, batch_scores)):
+                        sample, key, clause_resolution, frame_indices, qframe_fp = entry
+                        cache.write_json(
+                            "qframe_scores",
+                            qframe_fp,
+                            {
+                                "fingerprint": qframe_fp,
+                                "sample_key": key,
+                                "clauses": clause_resolution.clauses,
+                                "frame_indices": frame_indices,
+                                "scores": _scores_to_json(score_maps),
+                            },
+                        )
+                        contexts.append(
+                            {
+                                "sample": sample,
+                                "key": key,
+                                "clauses": clause_resolution.clauses,
+                                "structured_clauses": clause_resolution.structured_clauses,
+                                "clause_source": clause_resolution.clause_source,
+                                "frame_indices": frame_indices,
+                                "score_maps": score_maps,
+                                "qframe_fp": qframe_fp,
+                            },
+                        )
+            else:
+                # Non-batch path: one-at-a-time scoring
+                for sample, key, clause_resolution, frame_indices, qframe_fp in pending_scoring:
+                    try:
+                        score_maps = _score_sample_for_cache(
+                            scorer,
+                            sample=sample,
+                            clauses=list(clause_resolution.clauses),
+                            frame_indices=list(frame_indices),
+                        )
+                        cache.write_json(
+                            "qframe_scores",
+                            qframe_fp,
+                            {
+                                "fingerprint": qframe_fp,
+                                "sample_key": key,
+                                "clauses": clause_resolution.clauses,
+                                "frame_indices": frame_indices,
+                                "scores": _scores_to_json(score_maps),
+                            },
+                        )
+                        contexts.append(
+                            {
+                                "sample": sample,
+                                "key": key,
+                                "clauses": clause_resolution.clauses,
+                                "structured_clauses": clause_resolution.structured_clauses,
+                                "clause_source": clause_resolution.clause_source,
+                                "frame_indices": frame_indices,
+                                "score_maps": score_maps,
+                                "qframe_fp": qframe_fp,
+                            },
+                        )
+                    except Exception as exc:
+                        state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                        stage1_failed += 1
+                        stage2_failed += 1
+
         _release_qframe_runtime()
         release_mllm_chunker_runtime()
 
@@ -1082,7 +1225,13 @@ def _run_stage2_samples_cached(
                 stage2_failed += 1
         _release_sa2va_runtime()
 
+        # Phase 4: SAM2 full-video propagation.
+        # Two modes: sequential (sam2_parallel_workers=0, default) and
+        # parallel (sam2_parallel_workers>0 or -1 for auto) via multi-process.
         full_contexts: list[dict[str, object]] = []
+        sam2_pending: list[dict[str, object]] = []
+        _sam2_parallel = cfg.runtime.sam2_parallel_workers != 0
+
         for context in clipped_contexts:
             sample = context["sample"]
             key = str(context["key"])
@@ -1113,6 +1262,29 @@ def _run_stage2_samples_cached(
                     if _cache_file_available(cache, full_cache_mask, full_cache_result, cache_stats, "full_mask"):
                         _append_run_log(run_log, "cache_hit", stage="full_masks", kind="full_mask", key=key)
                         copy_or_link(full_cache_mask, full_mask_path)
+                    elif _sam2_parallel:
+                        _append_run_log(run_log, "cache_miss", stage="full_masks", kind="full_mask", key=key)
+                        sample_dir.mkdir(parents=True, exist_ok=True)
+                        sam2_pending.append(
+                            {
+                                "sample": {
+                                    "dataset": sample.dataset,
+                                    "video": sample.video,
+                                    "exp_id": sample.exp_id,
+                                    "sentence": sample.sentence,
+                                    "frame_dir": str(sample.frame_dir),
+                                    "frame_names": list(sample.frame_names),
+                                    "anno_ids": list(sample.anno_ids) if sample.anno_ids else None,
+                                },
+                                "key": key,
+                                "clip_indices": clip_indices,
+                                "clip_mask_path": str(clip_mask_path),
+                                "full_fp": full_fp,
+                                "full_cache_dir": str(full_cache_dir),
+                                "out_path": str(full_mask_path),
+                            }
+                        )
+                        continue
                     else:
                         _append_run_log(run_log, "cache_miss", stage="full_masks", kind="full_mask", key=key)
                         frames = _load_sample_frames(sample)
@@ -1173,6 +1345,104 @@ def _run_stage2_samples_cached(
                     error_message=str(exc),
                 )
                 stage2_failed += 1
+
+        if sam2_pending:
+            worker_count = cfg.runtime.sam2_parallel_workers
+            if worker_count < 0:
+                worker_count = _sam2_worker_count(len(sam2_pending))
+            _append_run_log(
+                run_log,
+                "batch_sam2",
+                stage="full_masks",
+                worker_count=worker_count,
+                pending_count=len(sam2_pending),
+            )
+            try:
+                import multiprocessing
+                ctx = multiprocessing.get_context("spawn")
+                with ProcessPoolExecutor(
+                    max_workers=worker_count,
+                    mp_context=ctx,
+                    initializer=_init_sam2_worker,
+                    initargs=(
+                        str(cfg.backend.sam2.config),
+                        str(cfg.backend.sam2.checkpoint),
+                        cfg.backend.sam2.device,
+                        True,
+                    ),
+                ) as pool:
+                    outcomes = list(pool.map(_sam2_propagate_worker, sam2_pending, chunksize=1))
+            except Exception as pool_exc:
+                _append_run_log(
+                    run_log,
+                    "sam2_pool_failed",
+                    stage="full_masks",
+                    error_type=type(pool_exc).__name__,
+                    error_message=str(pool_exc),
+                )
+                # Fall back: mark all pending as failed
+                for entry in sam2_pending:
+                    key = str(entry["key"])
+                    state.record_skip(key, f"stage2_failed:sam2_pool:{pool_exc}")
+                    stage2_failed += 1
+                outcomes = []  # skip the per-entry loop below
+
+            for entry, outcome in zip(sam2_pending, outcomes):
+                key = str(entry["key"])
+                sample_dir = stage2_artifact_dir / sample_artifact_dir_name(key)
+                full_mask_path = Path(entry["out_path"])
+                full_fp = str(entry["full_fp"])
+                full_cache_dir = Path(entry["full_cache_dir"])
+
+                if outcome.get("status") == "ok":
+                    try:
+                        full_masks = np.load(full_mask_path)
+                        full_masks = normalize_masks_array(full_masks)
+                        if full_masks is None:
+                            raise RuntimeError("SAM2 worker returned invalid masks")
+                        _write_mask_cache(
+                            cache_dir=full_cache_dir,
+                            mask_name="full_masks.npy",
+                            mask_array=full_masks,
+                            metadata={
+                                "fingerprint": full_fp,
+                                "sample_key": key,
+                                "clip_fingerprint": str(entry["clip_fp"]) if "clip_fp" in entry else "",
+                                "clip_indices": entry["clip_indices"],
+                            },
+                        )
+                        _append_run_log(run_log, "cache_write", stage="full_masks", kind="full_mask", key=key)
+                        # Reconstruct context for this sample
+                        context_match = None
+                        for ctx in clipped_contexts:
+                            if str(ctx["key"]) == key:
+                                context_match = ctx
+                                break
+                        if context_match:
+                            context_match["full_fp"] = full_fp
+                            context_match["full_mask_path"] = full_mask_path
+                            context_match["warnings"] = context_match.get("warnings", [])
+                            result = StageTwoResult(
+                                sample_key=key,
+                                backend=cfg.backend.name,
+                                stage1_artifact=str((stage1_artifact_dir / artifact_name(key)).relative_to(run_dir)),
+                                clip_indices=[int(i) for i in context_match["clip_indices"]],
+                                clip_mask_path=str(Path(context_match["clip_mask_path"]).relative_to(run_dir)),
+                                full_mask_path=str(full_mask_path.relative_to(run_dir)),
+                                prediction_text=str(context_match.get("prediction_text") or ""),
+                                warnings=context_match.get("warnings", []),
+                            )
+                            result.write_json(sample_dir / "result.json")
+                            state.record_completed(key)
+                            stage2_completed += 1
+                            full_contexts.append(context_match)
+                    except Exception as exc:
+                        state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                        stage2_failed += 1
+                else:
+                    error_msg = str(outcome.get("error", "sam2 worker failed"))
+                    state.record_skip(key, f"stage2_failed:sam2_worker:{error_msg}")
+                    stage2_failed += 1
 
         if cfg.runtime.eval_metrics:
             for context in full_contexts:
@@ -1409,6 +1679,126 @@ def _compute_stage2_metric(*, sample, prediction_path: Path, gt_resources: dict[
     if pred.shape[0] != gt.shape[0]:
         return None
     return compute_sample_metrics(gt, pred)
+
+
+_SAM2_WORKER_CONTEXT: dict[str, object] | None = None
+
+
+def _init_sam2_worker(
+    sam2_config: str,
+    sam2_checkpoint: str,
+    device: str,
+    apply_postprocessing: bool,
+) -> None:
+    global _SAM2_WORKER_CONTEXT
+    _SAM2_WORKER_CONTEXT = {
+        "sam2_config": sam2_config,
+        "sam2_checkpoint": sam2_checkpoint,
+        "device": device,
+        "apply_postprocessing": apply_postprocessing,
+    }
+
+
+def _sam2_propagate_worker(payload: dict[str, object]) -> dict[str, object]:
+    from coast.datasets import SampleEntry
+    from coast.segmentation.sam2 import propagate_with_sam2, resize_mask, normalize_masks_array, dump_frames_to_tempdir
+    from third_parts.sam2.build_sam import build_sam2_video_predictor
+    import shutil as _shutil
+
+    ctx = _SAM2_WORKER_CONTEXT
+    if ctx is None:
+        raise RuntimeError("SAM2 worker context not initialized")
+
+    sample_dict = payload["sample"]
+    sample = SampleEntry(
+        dataset=str(sample_dict["dataset"]),
+        video=str(sample_dict["video"]),
+        exp_id=str(sample_dict["exp_id"]),
+        sentence=str(sample_dict["sentence"]),
+        frame_dir=Path(sample_dict["frame_dir"]),
+        frame_names=list(sample_dict["frame_names"]),
+        anno_ids=list(sample_dict["anno_ids"]) if sample_dict.get("anno_ids") else None,
+    )
+    clip_indices = [int(i) for i in payload["clip_indices"]]
+    clip_masks = np.load(Path(payload["clip_mask_path"]))
+
+    mask_array = normalize_masks_array(clip_masks)
+    if mask_array is None:
+        raise RuntimeError("clip masks are invalid")
+
+    frames = _load_sample_frames(sample)
+    predictor = build_sam2_video_predictor(
+        config_file=str(ctx["sam2_config"]),
+        ckpt_path=str(ctx["sam2_checkpoint"]),
+        device=str(ctx["device"]),
+        apply_postprocessing=bool(ctx["apply_postprocessing"]),
+    )
+    target_img_size = getattr(predictor, "image_size", None)
+    temp_dir = dump_frames_to_tempdir(frames, target_size=target_img_size)
+
+    try:
+        state = predictor.init_state(temp_dir)
+        frame_width, frame_height = frames[0].size
+        cond_frames: list[int] = []
+
+        for local_idx, frame_idx in enumerate(clip_indices):
+            if local_idx >= len(mask_array) or frame_idx >= len(frames):
+                continue
+            if target_img_size:
+                mask = resize_mask(mask_array[local_idx], (target_img_size, target_img_size))
+            else:
+                mask = resize_mask(mask_array[local_idx], (frame_height, frame_width))
+            predictor.add_new_mask(state, int(frame_idx), obj_id=1, mask=(mask > 0))
+            cond_frames.append(int(frame_idx))
+
+        if not cond_frames:
+            raise RuntimeError("No valid condition frames for SAM2")
+
+        tracked = np.zeros((len(frames), frame_height, frame_width), dtype=np.uint8)
+
+        def ingest(iterator):
+            for frame_idx, obj_ids, video_res_masks in iterator:
+                if not obj_ids or video_res_masks is None:
+                    continue
+                mask_tensor = video_res_masks[0]
+                if getattr(mask_tensor, "ndim", None) == 4:
+                    mask_tensor = mask_tensor[0, 0]
+                elif getattr(mask_tensor, "ndim", None) == 3:
+                    mask_tensor = mask_tensor[0]
+                mask_np = (mask_tensor > 0).to("cpu").numpy().astype(np.uint8)
+                if mask_np.shape != (frame_height, frame_width):
+                    mask_np = resize_mask(mask_np, (frame_height, frame_width))
+                tracked[int(frame_idx)] = mask_np
+
+        start_forward = min(cond_frames)
+        ingest(predictor.propagate_in_video(state, start_frame_idx=start_forward, reverse=False))
+        if start_forward > 0:
+            ingest(predictor.propagate_in_video(state, start_frame_idx=max(cond_frames), reverse=True))
+
+        full_masks = normalize_masks_array(tracked)
+        if full_masks is None:
+            raise RuntimeError("SAM2 propagation returned invalid masks")
+
+        np.save(Path(payload["out_path"]), full_masks)
+        return {"status": "ok"}
+    finally:
+        _shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _sam2_worker_count(job_count: int) -> int:
+    if job_count < 1:
+        return 0
+    try:
+        from coast.env.gpu_monitor import SAM2_MODEL_BYTES, get_gpu_free_memory
+
+        free_bytes = get_gpu_free_memory()
+        # Conservative: SAM2 model (~6GB) + ~2GB per video for frames/activations
+        per_worker_bytes = SAM2_MODEL_BYTES + 2 * 1024**3
+        available = int(free_bytes * 0.8)
+        max_by_memory = max(1, available // per_worker_bytes)
+    except Exception:
+        max_by_memory = 2
+    return max(1, min(job_count, max_by_memory, os.cpu_count() or 4))
 
 
 def _init_stage2_repair_worker(run_dir: str, gt_resources: dict[str, dict]) -> None:

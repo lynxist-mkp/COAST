@@ -1119,6 +1119,107 @@ def test_stage2_cache_executes_in_batch_phases(tmp_path: Path, monkeypatch) -> N
     assert order == ["score", "score", "clip", "clip", "full", "full"]
 
 
+def test_stage2_cache_uses_batch_scoring_for_qframe(tmp_path: Path, monkeypatch) -> None:
+    """When scoring_mode='qframe' and scorer has score_samples_batch, the batch path is used."""
+    from PIL import Image
+
+    from coast import cli
+    from coast.scoring.qframe import QFrameScorer
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    for video, count in {"vid1": 8, "vid2": 9}.items():
+        frame_dir = meta_dir / "JPEGImages" / video
+        frame_dir.mkdir(parents=True)
+        for idx in range(count):
+            Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits"}},
+                    },
+                    "vid2": {
+                        "frames": [f"{idx:05d}" for idx in range(9)],
+                        "expressions": {"0": {"exp": "the cat runs and then stops"}},
+                    },
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    batch_calls: list[int] = []  # records batch sizes
+    single_calls: list[str] = []  # records single-sample calls
+
+    class BatchAwareScorer:
+        name = "qframe"
+
+        def score_sample_entry(self, *, sample, clauses, frame_indices):
+            single_calls.append("single")
+            return {clause: {idx: float(idx + 1) for idx in frame_indices} for clause in clauses}
+
+        def score_samples_batch(self, *, samples):
+            batch_calls.append(len(samples))
+            results = []
+            for sample, clauses, frame_indices in samples:
+                results.append(
+                    {clause: {idx: float(idx + 1) for idx in frame_indices} for clause in clauses}
+                )
+            return results
+
+    # Mock both the scorer and the segmenter
+    monkeypatch.setattr(
+        cli,
+        "_build_scorer",
+        lambda scoring_mode, scores_file, cfg: BatchAwareScorer(),
+    )
+
+    class FakeSegmenter:
+        def predict_clip_masks(self, frames, text):
+            return {
+                "masks": np.ones((len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8),
+                "prediction_text": f"fake:{text}",
+            }
+
+    monkeypatch.setattr(cli, "build_segmenter", lambda cfg: FakeSegmenter())
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda **kwargs: np.ones((8, 4, 6), dtype=np.uint8),
+    )
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "batch_scoring",
+            "--max-samples",
+            "2",
+            "--scoring-mode",
+            "qframe",
+            "--ignore-missing-keys",
+        ]
+    )
+
+    assert exit_code == 0
+    assert len(batch_calls) > 0, "Batch path should be used for QFrame scorer with score_samples_batch"
+    assert not single_calls, "Single-sample path should not be used when batch is available"
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "batch_scoring"
+    log_entries = [json.loads(line) for line in (run_dir / "logs" / "run.log").read_text().splitlines() if line.strip()]
+    assert any(entry["event"] == "batch_scoring" for entry in log_entries)
+
+
 def test_stage2_run_returns_nonzero_when_backend_fails(tmp_path: Path, monkeypatch) -> None:
     from PIL import Image
 

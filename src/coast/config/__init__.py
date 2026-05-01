@@ -99,6 +99,9 @@ class RuntimeConfig:
     stage: str = "stage1"
     scoring_mode: str = "fake"
     scores_file: str | None = None
+    scoring_batch_size: int = 0
+    scoring_mem_safety_factor: float = 0.8
+    sam2_parallel_workers: int = 0
 
 
 @dataclass(frozen=True)
@@ -272,6 +275,9 @@ def load_resolved_config(
             "stage": "stage1",
             "scoring_mode": "fake",
             "scores_file": None,
+            "scoring_batch_size": 0,
+            "scoring_mem_safety_factor": 0.8,
+            "sam2_parallel_workers": 0,
         },
         exp_payload.get("runtime") or {},
     )
