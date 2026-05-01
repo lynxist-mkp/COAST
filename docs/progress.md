@@ -1,6 +1,6 @@
 # COAST 进展规范
 
-最后更新：2026-04-30
+最后更新：2026-05-01
 
 本文档是 COAST 的长期记忆与状态快照。
 它只记录已经提交、已经验证、可以被人类和 Agent 直接依赖的事实，不把当前工作区里未提交的实现写成既成事实。
@@ -13,16 +13,22 @@
 当前稳定主干链路如下：
 
 ```text
-QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeViS J/F/J&F evaluation
+MLLM chunker -> QFrame/LongCLIP -> WindowTop-k + score-aware clip sampling -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeViS J/F/J&F evaluation
 ```
 
 当前默认论文配置可以概括为：
 
 ```text
-paper/mevis_v1_main + qframe + sa2va + sam2
+paper/mevis_v1_main + coast_paper61_7 + qframe + sa2va + sam2
 ```
 
 这条链路已经具备真实 Stage2 执行、批阶段缓存、恢复运行、运行验收和失败分析能力。
+
+当前还保留一个明确的控制/稳定对照方法：
+
+```text
+coast_stable_uniform = 与论文主线相同的 Stage1 选窗逻辑 + uniform clip sampling
+```
 
 ## 与 US-TSG 的继承边界
 
@@ -32,8 +38,8 @@ paper/mevis_v1_main + qframe + sa2va + sam2
 
 ### 已稳定继承
 
-- `coast run` 已经承接了 `QFrame/LongCLIP -> Stage1 选窗 -> Sa2VA clip masks -> SAM2 全视频传播 -> MeViS J/F/J&F` 这条主线。
-- Stage1 已经具备规则拆句、`window_topk`、多子句窗口组搜索、`score`/`uniform` clip 取帧等核心机制。
+- `coast run` 已经承接了 `MLLM chunker -> QFrame/LongCLIP -> Stage1 选窗 -> Sa2VA clip masks -> SAM2 全视频传播 -> MeViS J/F/J&F` 这条论文主线。
+- Stage1 已经具备规则拆句、MLLM chunker 结构化拆句、chunker cache、chunker batch precompute、`window_topk`、多子句窗口组搜索、`score`/`uniform` clip 取帧等核心机制。
 - 数据集样本已经统一规范到 `dataset/video/exp_id`，并支持 MeViS / DAVIS17 / YouTubeVOS / ReVOS / Long-RVOS 的配置化入口。
 - 运行产物已经统一到 `config.resolved.yaml`、`selected_keys.txt`、`state.json`、`metrics.jsonl`、`summary.json`、`logs/run.log` 和 `artifacts/`。
 - reports、恢复运行、批阶段缓存和 Web run index 已经围绕这套输出契约成形。
@@ -42,7 +48,7 @@ paper/mevis_v1_main + qframe + sa2va + sam2
 
 ### 已保留接口或概念，但尚未完成 COAST 化落地
 
-- `MethodConfig` 保留了 `qframe_use_gumbel`、`qframe_query_aware`、`qframe_multi_res`、`use_mllm_chunker` 等字段，但当前稳定事实只覆盖 `qframe_interp`、`window_topk` 和已验证的主线组合。
+- `MethodConfig` 保留了 `qframe_use_gumbel`、`qframe_query_aware`、`qframe_multi_res` 等字段，但当前稳定事实只覆盖 `qframe_interp`、`window_topk`、`use_mllm_chunker` 和已验证的主线组合。
 - `configs/backend/` 下已经声明了 `mllm-sam2`、`lisa`、`referdino`、`sam3lite`，但当前 `build_segmenter()` 仍只允许真实执行 `backend=sa2va`。
 - COAST Web 已经有运行列表、状态、失败概览和中英文界面壳层，但还不是 US-TSG `visualize-app` 那种按 sample 深入对照的等价替代物。
 
@@ -50,7 +56,6 @@ paper/mevis_v1_main + qframe + sa2va + sam2
 
 ### 仍未继承，或明确需要重构后再决定是否继承
 
-- MLLM chunker 的结构化拆句、批量拆句和 chunker cache。
 - Sa2VA scorer、MLLM scorer 以及 US-TSG 中更完整的 QFrame 高级选项。
 - wrap-B / `wrap_rvos.py` 这一类“Stage1 选窗 + 外部 RVOS backend + SAM2 传播”的统一对比链路。
 - `paper_suite`、nightly/full validation sweep、fixed-key 成套实验编排与统计汇总。
@@ -110,6 +115,15 @@ qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
 - 失败分析入口是 `scripts/reports/analyze_failures.py`。
 - `retry-mode missing` 的 `result_only` 修复路径已经使用 `ProcessPoolExecutor` 并行化，不再是纯串行补指标。
 
+### Stage1 clause resolution
+
+结论：Stage1 的 clause-resolution 现在已经从“纯规则拆句”升级为“规则拆句 + MLLM chunker 正式能力”，但只有写进论文主线或 smoke 证据的组合才算稳定主线事实。
+
+- `coast_paper61_7` 默认开启 `use_mllm_chunker=true`，对应论文主线。
+- `coast_stable_uniform` 保留相同的 clause-resolution 与选窗逻辑，只把 clip 取帧策略切到 `uniform` 作为控制/稳定对照。
+- `force_single_clause=true` 会显式绕过 MLLM chunker，回到规则单子句路径。
+- MLLM chunker 默认使用 `qwen3_vl_4b_instruct`，并把 prompt、generation kwargs、sample 上下文和 frame context 一起纳入缓存签名。
+
 ## 最近已落地里程碑
 
 下面这些提交是当前状态文档的时间锚点。
@@ -131,9 +145,11 @@ qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
 
 ### 自动化验证
 
-结论：当前主线的关键能力至少已经被 CLI、评估和 reports 三组测试覆盖。
+结论：当前主线的关键能力至少已经被 CLI、chunker、Stage1、评估和 reports 五组测试覆盖。
 
 - `tests/test_cli.py` 覆盖了 Stage2 执行、缓存复用、`retry-mode` 恢复和并行修复路径。
+- `tests/test_chunker.py` 覆盖了 MLLM chunker 的结构化解析、fallback、cache signature、batch precompute 和 refresh 语义。
+- `tests/test_stage1.py` 覆盖了 `use_mllm_chunker=true/false`、`force_single_clause=true` 与 Stage1 主线选窗语义。
 - `tests/test_evaluation.py` 覆盖了加速评估路径与严格等价校验。
 - `tests/test_reports.py` 覆盖了 `verify_run.py`、`analyze_failures.py`、完整 run / 不完整 run / 统计不一致场景。
 
@@ -219,12 +235,12 @@ J&F = 0.6609841167228466
 
 - GPU 选择仍需人工管理，当前没有内建的调度或资源仲裁能力。
 - `retry-mode missing` 已经显著提速，但 worker 数仍是简单的上限策略，不是机器自适应调优。
-- 当前稳定事实仍然集中在 `qframe + sa2va + sam2` 主线，COAST 还没有把 US-TSG 中其余基础能力重构成同等稳定的正式能力。
+- 当前稳定事实仍然集中在 `mllm chunker + qframe + sa2va + sam2` 论文主线，COAST 还没有把 US-TSG 中其余基础能力重构成同等稳定的正式能力。
 - Web 观测层已经有 run 级壳层，但 sample 级比对、实验导出和 visualize-app 等价联动尚未完成。
 
 高信号下一步：
 
-1. 先把 `qframe + sa2va + sam2` 主线跑稳到完整 `MeViS V1 793-key`，继续巩固 COAST 当前最可信的核心。
+1. 先把 `mllm chunker + qframe + sa2va + sam2` 主线跑稳到完整 `MeViS V1 793-key`，继续巩固 COAST 当前最可信的核心。
 2. 以 [docs/coast_inheritance_roadmap.md](/mnt/csip-500/share/fuyijun/COAST/docs/coast_inheritance_roadmap.md) 为准，优先继承 US-TSG 中最基础、最通用、最值得长期保留的能力，而不是继续搬运旧仓库表层结构。
 3. 在不破坏 `state.json` / `metrics.jsonl` / `summary.json` / `run.log` 契约的前提下，把 scorer、backend、wrap-B、suite 和 sample 级导出逐步 COAST 化。
 4. 对于历史负担重、耦合深、收益不稳定的旧能力，先做取舍判断，再决定是否进入 COAST。

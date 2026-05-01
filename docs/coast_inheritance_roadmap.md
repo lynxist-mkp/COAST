@@ -26,7 +26,9 @@
 - `src/coast/datasets/__init__.py`
   - 统一 sample schema、split alias 解析、key 过滤、dataset asset 检查。
 - `src/coast/methods/stage1.py`
-  - 规则拆句、QFrame 打分驱动的 Stage1 产物、`window_topk`、多子句窗口组搜索。
+  - 规则拆句、MLLM chunker、QFrame 打分驱动的 Stage1 产物、`window_topk`、多子句窗口组搜索。
+- `src/coast/methods/mllm_chunker.py`
+  - 结构化 clause 输出、规则 fallback、稳定 cache signature、batch precompute。
 - `src/coast/segmentation/sa2va.py`
   - 稳定的 Sa2VA clip segmentation。
 - `src/coast/segmentation/sam2.py`
@@ -42,7 +44,6 @@
 
 ### 当前最明显的继承缺口
 
-- `use_mllm_chunker` 只是配置字段，当前拆句仍是 `src/coast/methods/chunking.py` 中的规则路径。
 - `qframe_use_gumbel`、`qframe_query_aware`、`qframe_multi_res` 已进入 config/cache 指纹，但当前主代码没有把它们做成等价可运行能力。
 - `configs/backend/*.yaml` 已经声明多个 backend，但 `src/coast/cli/__init__.py` 里的 `build_segmenter()` 仍然只支持 `sa2va`。
 - COAST 还没有 `wrap_rvos`/wrap-B 这类“统一外部 RVOS backend 对比链路”。
@@ -77,11 +78,11 @@
 
 **Files:**
 - Modify: `docs/progress.md`
-- Create: `docs/coast_inheritance_roadmap.md`
+- Modify: `docs/coast_inheritance_roadmap.md`
 - Modify: `README.md`
 - Test: docs review only
 
-- [ ] **Step 1: 把“当前稳定事实”与“计划继承能力”分开**
+- [x] **Step 1: 把“当前稳定事实”与“计划继承能力”分开**
 
 动作：
 - 保持 `docs/progress.md` 只写已提交、已验证的事实。
@@ -92,7 +93,7 @@
 - 读者能一眼区分“现在能跑的东西”和“未来要补的东西”。
 - 不再出现“配置里有这个字段，所以功能就算已经继承”的写法。
 
-- [ ] **Step 2: 建立长期继承准则**
+- [x] **Step 2: 建立长期继承准则**
 
 准则：
 - COAST 只吸收 `US-TSG` 中能解释清楚、能测试、能复跑、能写进统一输出契约的能力。
@@ -103,7 +104,7 @@
 
 **Files:**
 - Modify: `src/coast/methods/chunking.py`
-- Create: `src/coast/methods/mllm_chunker.py`
+- Modify: `src/coast/methods/mllm_chunker.py`
 - Modify: `src/coast/methods/stage1.py`
 - Modify: `src/coast/config/__init__.py`
 - Modify: `src/coast/cli/__init__.py`
@@ -113,7 +114,7 @@
 - Modify: `docs/mainline.md`
 - Modify: `docs/progress.md`
 
-- [ ] **Step 1: 把 MLLM chunker 从“配置字段”升级为真实能力**
+- [x] **Step 1: 把 MLLM chunker 从“配置字段”升级为真实能力**
 
 范围：
 - 实现结构化 clause 输出，至少包含 `clause_text`，并为后续 motion-aware 预留 `target_entity`、`motion` 字段。
@@ -124,7 +125,7 @@
 - `use_mllm_chunker=true` 时，代码路径和 `false` 时确实不同。
 - chunker 行为被单测覆盖，且 cache 命中不改变语义。
 
-- [ ] **Step 2: 补齐 Stage1 输入表达与窗口策略的最小等价面**
+- [x] **Step 2: 补齐 Stage1 输入表达与窗口策略的最小等价面**
 
 范围：
 - 明确 `mosaic_size/mosaic_mode/mosaic_radius` 在真实 scorer 路径中的约束。

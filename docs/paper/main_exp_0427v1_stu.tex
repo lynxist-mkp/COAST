@@ -1,0 +1,528 @@
+\documentclass{article}
+
+\PassOptionsToPackage{numbers,compress}{natbib}
+\makeatletter
+\def\input@path{{archive/Frame_Selection/}{../archive/Frame_Selection/}}
+\makeatother
+\usepackage{neurips2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[hypertexnames=false]{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\graphicspath{{paperFigures/}{../paperFigures/}}
+\usepackage{multirow}
+\usepackage{algorithm,algpseudocode}
+\usepackage{array,tabularx,makecell}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{pgfplots}
+\usepackage{threeparttable}
+\pgfplotsset{compat=1.18}
+
+\title{COAST: Clause-aware Ordered And Submodular Temporal Selection for Frame-Budgeted Long-Video RefVOS}
+\author{}
+
+\newcommand*{\ie}{\textit{i.e.}}
+\newcommand*{\eg}{\textit{e.g.}}
+\newcommand*{\Method}{MethodName}
+\newcommand*{\pending}{\textcolor{gray}{\textit{TBD}}}
+\newcommand{\method}{COAST}
+\newcommand{\methodfull}{COAST (Clause-aware Ordered And Submodular Temporal Selection)}
+
+\begin{document}
+
+\maketitle
+
+
+\section{Experiments}
+\label{sec:exp}
+
+\subsection{Benchmarks and Metrics}
+\label{sec:exp-benchmarks}
+
+\begin{table*}[h]
+%\renewcommand\arraystretch{0.955}
+\centering
+\caption{MeViS.}
+\label{tab:mevis_sota}
+%\vspace{-2mms
+%\footnotesize
+\setlength{\tabcolsep}{6pt}
+\begin{threeparttable}
+\begin{tabular}{r|r|ccc|ccc}
+\toprule
+\multirow{2}{*}{Method}
+&\multirow{2}{*}{Source} &\multicolumn{3}{c|}{MeViS V1 (\texttt{valid\_u})} &\multicolumn{3}{c}{MeViS V2 (\texttt{valid\_u})}
+\\& &$\mathcal{J}\&\mathcal{F}$ &$\mathcal{J}$ &$\mathcal{F}$ &$\mathcal{J}\&\mathcal{F}$ &$\mathcal{J}$ &$\mathcal{F}$ \\
+   
+\hline
+
+% Source column policy for tab:mevis_sota:
+%   We use the method's own publication venue in the visible "Source" column.
+%   The numeric results below are copied from the cited comparison source that
+%   matches MeViS valid_u / valu as closely as possible, not necessarily from
+%   each method's original paper.
+% Numeric provenance notes for future expansion:
+%   URVOS/LBDT/MTTR/ReferFormer/VLT+TC/LMPM/HTR -> their own papers or the
+%   official benchmark paper that first reports the row-specific result.
+%   VideoLISA-3.8B -> VideoLISA official NeurIPS 2024 paper + supplement.
+%   LTCA -> LTCA Table I, MeViS valu (= valid_u) (arXiv 2510.08305).
+%   PARSE-VOS -> PARSE-VOS paper-reported MeViS valu result (arXiv 2509.05751).
+%   SAMWISE / Sa2VA / SVAC / ReferDINO -> paper-reported numbers from the cited
+%   method papers; MeViS V2 entries are kept only when explicitly reported.
+%   Sa2VA-Qwen3VL-4B -> synced official baseline values used in tab5, not a
+%   paper-only transcription.
+URVOS \cite{seo_urvos_2020} & ECCV'2020 & 27.8 & 25.7 & 29.9 & - & - & -
+\\LBDT \cite{ding_lbdt_2022} & CVPR'2022 & 29.3 & 27.8 & 30.8 & - & - & -
+\\MTTR \cite{botach_mttr_2022} & CVPR'2022 & 30.0 & 28.8 & 31.2 & - & - & -
+\\ReferFormer \cite{wu_referformer_2022} & CVPR'2022 & 31.0 & 29.8 & 32.2 & - & - & -
+\\VLT+TC \cite{ding_vlt_2023} & TPAMI'2023 & 35.5 & 33.6 & 37.3 & - & - & -
+\\LMPM \cite{ding_mevis_iccv_2023} & ICCV'2023 & 37.2 & 34.2 & 40.2 & - & - & -
+\\HTR \cite{miao_temporally_2024} & arXiv'2024 & 42.7 & 39.9 & 45.5 & - & - & -
+\\VideoLISA-3.8B \cite{bai_one_nodate} & NeurIPS'2024 & 54.5 & 50.9 & 58.1 & - & - & -
+\\LTCA \cite{yan_ltca_2025} & arXiv'2025 & 51.5 & 46.6 & 56.4 & - & - & -
+\\PARSE-VOS \cite{zhao_unleashing_2025} & arXiv'2025 & 52.4 & 49.2 & 55.6 & - & - & -
+\\SAMWISE \cite{cuttano_samwise_2025} & CVPR'2025 & 57.1 & - & - & 55.2 & - & -
+\\Sa2VA-8B \cite{yuan_sa2va_2025} & arXiv'2025 & 57.0 & - & - & - & - & -
+\\SVAC-1B \cite{zhang_svac_2025} & BMVC'2025 & 60.2 & 55.8 & 64.6 & - & - & -
+\\SVAC-4B \cite{zhang_svac_2025} & BMVC'2025 & 61.3 & 56.9 & 65.6 & - & - & -
+\\ReferDINO \cite{liang_referdino_2025} & ICCV'2025 & 51.7 & - & - & 50.6 & - & -
+\\Sa2VA-Qwen3VL-4B \cite{yuan_sa2va_2025} & arXiv'2025 & 57.1 & 52.8 & 61.4 & 55.8 & 51.5 & 60.2
+\\\method & Ours & \textbf{61.7} & 57.9 & 65.6 & \textbf{59.4} & 55.6 & 63.2
+\\
+\bottomrule
+
+\end{tabular}
+\end{threeparttable}
+\end{table*}
+
+\begin{table*}[h]
+\renewcommand\arraystretch{0.955}
+\centering
+\caption{Ref-YouTube-VOS and Ref-DAVIS17.}
+\label{tab:ref_sota}
+%\vspace{-2mm}
+%\footnotesize 
+\setlength{\tabcolsep}{6pt}
+\begin{threeparttable}
+\begin{tabular}{r|l|ccc|ccc}
+\toprule
+\multirow{2}{*}{Method}
+&\multirow{2}{*}{Source} &\multicolumn{3}{c|}{Ref-YouTube-VOS} &\multicolumn{3}{c}{Ref-DAVIS17}
+\\& &$\mathcal{J}\&\mathcal{F}$ &$\mathcal{J}$ &$\mathcal{F}$ &$\mathcal{J}\&\mathcal{F}$ &$\mathcal{J}$ &$\mathcal{F}$ \\
+   
+\hline
+
+% Source column policy for tab:ref_sota:
+%   We use the method's own publication venue in the visible "Source" column.
+%   The numeric results below follow the cited source that explicitly reports the
+%   corresponding Ref-YTVOS / Ref-DAVIS17 split and metric, not necessarily each
+%   method's original paper table.
+% Split-audit policy for Ref-YTVOS columns:
+%   Keep only results whose primary source explicitly states a validation split
+%   (or our own synced validation runs). Methods whose primary source reports
+%   challenge-server / test / unspecified Ref-YTVOS results are left blank here.
+%   Kept: PARSE-VOS, LoSh, Sa2VA-Qwen3VL-4B.
+%   Recovered from later public benchmark tables: ReferFormer, LISA-7B,
+%   VideoLISA-3.8B, GLUS-7B, Sa2VA-4B, Sa2VA-8B, ReferDINO, SAMWISE.
+%   Omitted in Ref-YTVOS columns: WSRVOS, LMPM++, DsHmp, P^2M, HTR.
+WSRVOS (Video-Swin-T) \cite{shi_weakly-supervised_2026} & arXiv'2026 & - & - & - & 35.4 & 32.6 & 38.2
+\\WSRVOS (Video-Swin-B) \cite{shi_weakly-supervised_2026} & arXiv'2026 & - & - & - & 37.5 & 35.2 & 39.8
+\\PARSE-VOS \cite{zhao_unleashing_2025} & arXiv'2025 & 72.1 & 70.0 & 74.2 & 75.5 & 72.4 & 78.6
+\\ReferFormer \cite{wu_referformer_2022} & CVPR'2022 & 62.9 & 61.3 & 64.6 & 61.1 & 58.1 & 64.1
+\\LISA-7B \cite{lai2024lisa} & CVPR'2024 & 53.9 & 53.4 & 54.3 & 64.8 & 62.2 & 67.3
+\\LMPM++ (Video-Swin-B) \cite{ding_mevis_2025} & TPAMI'2025 & - & - & - & 65.0 & 61.9 & 68.1
+\\DsHmp (Video-Swin-B) \cite{he_dshmp_2024} & CVPR'2024 & - & - & - & 64.9 & 61.7 & 68.1
+\\LoSh (Video-Swin-B) \cite{yuan_losh_2024} & CVPR'2024 & 67.2 & 65.4 & 69.0 & 64.3 & 61.8 & 66.8
+\\GLUS-7B \cite{lin_glus_2025} & CVPR'2025 & 67.3 & 65.5 & 69.0 & - & - & -
+\\P$^2$M \cite{wang2025p} & TMM'2025 & - & - & - & 65.3 & 62.3 & 68.3
+\\HTR \cite{miao_temporally_2024} & arXiv'2024 & - & - & - & 65.6 & - & -
+\\VideoLISA-3.8B \cite{bai_one_nodate} & NeurIPS'2024 & 63.7 & 61.7 & 65.7 & 68.8 & 64.9 & 72.7
+\\SAMWISE \cite{cuttano_samwise_2025} & CVPR'2025 & 67.2 & - & - & 68.5 & - & -
+\\Sa2VA-4B \cite{yuan_sa2va_2025} & arXiv'2025 & 70.0 & - & - & 73.8 & - & -
+\\Sa2VA-8B \cite{yuan_sa2va_2025} & arXiv'2025 & 70.7 & - & - & 75.2 & - & -
+\\SVAC-1B \cite{zhang_svac_2025} & BMVC'2025 & - & - & - & 71.8 & 67.5 & 76.1
+\\SVAC-4B \cite{zhang_svac_2025} & BMVC'2025 & - & - & - & 75.7 & 71.4 & 80.0
+\\ReferDINO \cite{liang_referdino_2025} & ICCV'2025 & 69.3 & 67.0 & 71.5 & 68.9 & 65.1 & 72.9
+\\Sa2VA-Qwen3VL-4B \cite{yuan_sa2va_2025} & arXiv'2025 & 70.7 & 69.0 & 72.5 & 75.9 & - & -
+\\\method & Ours & \textbf{73.1} & 71.2 & 75.1 & \textbf{80.1} & 76.5 & 83.7
+\\
+\bottomrule
+
+\end{tabular}
+\end{threeparttable}
+\end{table*}
+
+\begin{table}[h]
+\renewcommand\arraystretch{0.955}
+\centering
+\caption{ReVOS.}
+\label{tab:revos}
+%\vspace{-2mm}
+%\footnotesize 
+\setlength{\tabcolsep}{10pt}
+\begin{threeparttable}
+\begin{tabular}{r|l|ccc}
+\toprule
+\multirow{2}{*}{Method}
+&\multirow{2}{*}{Source} &\multicolumn{3}{c}{ReVOS} \\
+& &$\mathcal{J}\&\mathcal{F}$ &$\mathcal{J}$ &$\mathcal{F}$ \\
+   
+\hline
+
+% Source column policy for tab:revos:
+%   We use the method's own publication venue in the visible "Source" column.
+%   The current numeric results are taken from the cited method papers or synced
+%   baseline records only; unlike Long-RVOS, we do not currently backfill extra
+%   ReVOS rows from a secondary benchmark paper, to avoid split/metric drift.
+% Numeric provenance notes for future expansion:
+%   Sa2VA-8B / Sa2VA-Qwen3VL-4B -> paper-reported ReVOS J&F only.
+%   SVAC-1B / SVAC-4B -> SVAC paper-reported ReVOS J, F, and J&F.
+Sa2VA-8B \cite{yuan_sa2va_2025} & arXiv'2025 & 57.6 & - & -
+\\SVAC-1B \cite{zhang_svac_2025} & BMVC'2025 & 49.4 & 48.1 & 50.7
+\\SVAC-4B \cite{zhang_svac_2025} & BMVC'2025 & 55.6 & 55.1 & 56.1
+\\Sa2VA-Qwen3VL-4B \cite{yuan_sa2va_2025} & arXiv'2025 & 56.7 & - & -
+\\\method & Ours & \textbf{59.1} & 56.5 & 61.6
+\\
+\bottomrule
+
+\end{tabular}
+\end{threeparttable}
+\end{table}
+
+\begin{table}[h]
+\renewcommand\arraystretch{0.955}
+\centering
+\caption{Long-RVOS.}
+\label{tab:longrvos}
+%\vspace{-2mm}
+%\footnotesize 
+\setlength{\tabcolsep}{10pt}
+\begin{threeparttable}
+\begin{tabular}{r|l|ccc}
+\toprule
+\multirow{2}{*}{Method}
+&\multirow{2}{*}{Source} &\multicolumn{3}{c}{Long-RVOS} 
+\\& &$\mathcal{J}\&\mathcal{F}$ &$\mathcal{J}$ &$\mathcal{F}$\\
+   
+\hline
+
+% Source column policy for tab:longrvos:
+%   We use the method's own publication venue in the visible "Source" column.
+%   However, the numeric Long-RVOS results for the external baselines below are
+%   taken from Long-RVOS Table 9 (arXiv 2505.12702), not re-copied from each
+%   original method paper. If we later want a dual-source presentation, a clean
+%   option is to keep the current venue text and add a note such as
+%   "numbers from Long-RVOS benchmark" in the table note/caption.
+% Row mapping for future expansion:
+%   SOC -> NeurIPS'2023, numbers from Long-RVOS Table 9
+%   MUTR -> AAAI'2024, numbers from Long-RVOS Table 9
+%   ReferDINO -> ICCV'2025, numbers from Long-RVOS Table 9
+%   VideoLISA-3.8B -> NeurIPS'2024, numbers from Long-RVOS Table 9
+%   GLUS -> CVPR'2025, numbers from Long-RVOS Table 9
+%   SAMWISE -> CVPR'2025, numbers from Long-RVOS Table 9
+%   RGA3 -> ICCV'2025, numbers from Long-RVOS Table 9
+%   ReferMo -> arXiv'2025, numbers from Long-RVOS Table 9
+%   Sa2VA-Qwen3VL-4B -> completed baseline-only uniform_prompt run on Long-RVOS valid
+SOC \cite{luo_soc_2023} & NeurIPS'2023 & 38.1 & - & -
+\\MUTR \cite{yan_mutr_2024} & AAAI'2024 & 43.2 & - & -
+\\ReferDINO \cite{liang_referdino_2025} & ICCV'2025 & 49.6 & - & -
+\\VideoLISA-3.8B \cite{bai_one_nodate} & NeurIPS'2024 & 14.1 & - & -
+\\GLUS \cite{lin_glus_2025} & CVPR'2025 & 24.8 & - & -
+\\SAMWISE \cite{cuttano_samwise_2025} & CVPR'2025 & 41.2 & - & -
+\\RGA3 \cite{wang_rga3_2025} & ICCV'2025 & 21.5 & - & -
+\\ReferMo \cite{liang_long-rvos_2025} & arXiv'2025 & 53.7 & - & -
+\\Sa2VA-Qwen3VL-4B \cite{yuan_sa2va_2025} & arXiv'2025 & \textbf{57.15} & 56.98 & 57.31
+\\\method & Ours & \textbf{63.8} & 63.3 & 64.2
+\\
+\bottomrule
+
+\end{tabular}
+\end{threeparttable}
+\end{table}
+
+We evaluate \methodfull{} under a fixed prompt budget and report $\mathcal{J}\&\mathcal{F}$ (\%, higher is better) with SAM2 propagation enabled unless stated otherwise. This setting isolates the effect of Stage1 temporal selection, since Stage2 remains unchanged across the compared variants.
+
+\paragraph{MeViS.}
+MeViS is a motion-expression RVOS benchmark that emphasizes dynamic descriptions, multi-target expressions, no-target cases, and, in the v2 release, audio-aware expressions. The full benchmark contains 2,006 videos, 8,171 objects, and 33,072 expressions over roughly 36 classes. We report results on two MeViS variants. MeViS V1 is the official \texttt{valid\_u} split used in the paper, with $n{=}793$, while MeViS V2 extends the benchmark to a larger audio-enabled setting with $n{=}869$ in our synced protocol. For reproducibility, MeViS v1 is commonly cited with 28,570 expressions and MeViS v2 with 33,072 expressions; the typical split convention is train / Val$^{u}$ / Val / hidden test.
+
+\paragraph{DAVIS17.}
+DAVIS17 is the classic short-video benchmark, and Ref-DAVIS17 augments it with referring expressions to form a compact RVOS testbed. The Ref-DAVIS17 construction is small but well controlled, with 90 videos and 1,544 expressions in total. We evaluate on DAVIS17 \texttt{val} with $n{=}244$ using the same $\mathcal{J}\&\mathcal{F}$ metric. Compared with the larger datasets below, DAVIS17 is much smaller but remains useful for checking whether a method transfers cleanly to a simpler and well-established setting.
+
+\paragraph{Ref-YTVOS.}
+Ref-YTVOS augments YouTube-VOS with referring expressions and is evaluated on the official validation protocol using the standard $\mathcal{J}$, $\mathcal{F}$, and $\mathcal{J}\&\mathcal{F}$ metrics. The dataset has 3,978 videos, 7,451 objects, and 94 categories. This benchmark is often reported under two closely related count conventions: the original full annotation setting with 27,899 expressions and the official RVOS challenge setting with 15,009 full-video expressions. Our current synced run uses the validation set with $n{=}834$, which matches the evaluation subset used throughout this paper.
+
+\paragraph{ReVOS.}
+ReVOS is designed for reasoning-centric video segmentation, where the instruction may require context, implicit clues, or the ability to reject nonexistent targets. The dataset contains 1,042 videos and 35,074 instruction-mask sequence pairs. The instruction set includes 14,678 implicit descriptions, 20,071 explicit descriptions, and 325 nonexistent-object descriptions, and the official split is commonly described as 626 training videos and 416 validation videos. We report results under the standard $\mathcal{J}$, $\mathcal{F}$, and $\mathcal{J}\&\mathcal{F}$ protocol when available.
+
+\paragraph{Long-RVOS.}
+Long-RVOS is the longest-horizon benchmark in our suite and is designed to stress temporal persistence, occlusion recovery, camera motion, and object reappearance over extended clips. The dataset contains 2,193 videos, 6,703 objects, and 24,689 descriptions, with an average duration of 60.3 seconds, an average length of 361.7 frames per video, and 2.1M masks in total. We report results on the validation split with $n{=}1326$ and the standard $\mathcal{J}$, $\mathcal{F}$, and $\mathcal{J}\&\mathcal{F}$ metrics. For this benchmark, we increase the Stage1 scoring cap from $60$ to $125$ under stride $4$ so that the sparse scorer can cover up to $500$ frames without additional uniform compression.
+The completed baseline-only \texttt{uniform\_prompt} run on Sa2VA + SAM2 under the same 500-frame coverage budget yields $J{=}56.98$, $F{=}57.31$, and $J\&F{=}57.15$ on Long-RVOS valid.
+
+\subsection{Experimental Setup}
+\label{sec:exp-impl}
+
+Our implementation follows the same two-stage pipeline as the method section. Stage1 performs temporal selection, and Stage2 applies the fixed segmentor and propagation backend. Unless otherwise specified, we use a prompt-frame budget of $B{=}5$.
+
+\paragraph{Default Setting.}
+The default Stage1 scorer is LongCLIP. Temporal selection uses the salience-map interface, window-based temporal proposal generation, clause-aware ordered coverage selection, and diverse budgeted prompt-frame selection with minimum gap $g{=}2$. Stage2 is fixed to Sa2VA segmentation followed by SAM2 propagation. In the main comparison table, we evaluate \method{} against Sa2VA-Qwen3VL-4B.
+
+\paragraph{Stage1 Implementation.}
+To reduce long-video scoring cost, we sample positions with stride $4$ and cap the number of scored positions at $60$. The default window-proposal configuration uses $k{=}8$ candidate window centers, window radius $r_w{=}4$, aggregation radius $r_a{=}4$, and NMS radius $r_{\text{nms}}{=}4$. For multi-clause processing, we use an MLLM-based chunker by default, retain at most three candidate windows per clause, cap the number of window groups at $64$, and set the order-penalty coefficient to $\lambda{=}0.3$.
+
+\subsection{Main Results and Comparison with Existing Methods}
+\label{sec:exp-main}
+
+\paragraph{Comparison with Existing Methods.}
+Table~\ref{tab:coast_sota_compare} compares \method{} with prior RefVOS methods across MeViS V1, MeViS V2, DAVIS17 val, Ref-YTVOS, ReVOS, and Long-RVOS. We expand each dataset into $\mathcal{J}\&\mathcal{F}$, $\mathcal{J}$, and $\mathcal{F}$ subcolumns, and fill blank entries only when the corresponding paper explicitly reports the value. Under the current synced runs, \method{} reaches 61.7, 59.4, 80.1, 73.1, and 59.1 $\mathcal{J}\&\mathcal{F}$ on MeViS V1, MeViS V2, DAVIS17, Ref-YTVOS, and ReVOS, respectively, and 63.8 on Long-RVOS with the extended 500-frame Stage1 coverage setting.
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{Performance comparison with existing methods on benchmark datasets}. We keep MeViS V1, MeViS V2, DAVIS17 val, Ref-YTVOS, ReVOS, and Long-RVOS, and expand each dataset into $\mathcal{J}\&\mathcal{F}$, $\mathcal{J}$, and $\mathcal{F}$ subcolumns. Unreported entries are marked as \texttt{-}.}
+\label{tab:coast_sota_compare}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l ccc ccc ccc ccc ccc ccc}
+\toprule
+\multirow{2}{*}{Methods}
+& \multicolumn{3}{c}{MeViS V1}
+& \multicolumn{3}{c}{MeViS V2}
+& \multicolumn{3}{c}{DAVIS17 val}
+& \multicolumn{3}{c}{Ref-YTVOS}
+& \multicolumn{3}{c}{ReVOS}
+& \multicolumn{3}{c}{Long-RVOS} \\
+   & $\mathcal{J}\&\mathcal{F}$ & $\mathcal{J}$ & $\mathcal{F}$
+   & $\mathcal{J}\&\mathcal{F}$ & $\mathcal{J}$ & $\mathcal{F}$
+   & $\mathcal{J}\&\mathcal{F}$ & $\mathcal{J}$ & $\mathcal{F}$
+   & $\mathcal{J}\&\mathcal{F}$ & $\mathcal{J}$ & $\mathcal{F}$
+   & $\mathcal{J}\&\mathcal{F}$ & $\mathcal{J}$ & $\mathcal{F}$
+   & $\mathcal{J}\&\mathcal{F}$ & $\mathcal{J}$ & $\mathcal{F}$ \\
+\midrule
+LISA-SAM2 & 43.2 & - & - & - & - & - & 64.8 & - & - & 53.9 & - & - & - & - & - & - & - & - \\
+% Split-audit policy for Ref-YTVOS column in this comparison table:
+%   Keep only explicit validation-set rows or synced local validation runs.
+%   VideoLISA, ReferFormer, LISA-7B, GLUS-7B, SAMWISE, Sa2VA-4B, Sa2VA-8B,
+%   and ReferDINO are recovered from later benchmark tables that explicitly
+%   report the public Ref-Youtube-VOS benchmark.
+%   Long-RVOS values remain as reported in the benchmark source.
+ReferFormer & - & - & - & - & - & - & 61.1 & 58.1 & 64.1 & 62.9 & 61.3 & 64.6 & - & - & - & - & - & - \\
+LISA-7B & - & - & - & - & - & - & 64.8 & 62.2 & 67.3 & 53.9 & 53.4 & 54.3 & - & - & - & - & - & - \\
+VideoLISA-3.8B & 54.5 & 50.9 & 58.1 & - & - & - & 68.8 & 64.9 & 72.7 & 63.7 & 61.7 & 65.7 & - & - & - & 14.1 & - & - \\
+GLUS-7B & - & - & - & - & - & - & - & - & - & 67.3 & 65.5 & 69.0 & - & - & - & - & - & - \\
+% Long-RVOS valid from Long-RVOS Table 9 (arXiv 2505.12702): Overall J&F=41.2 only.
+SAMWISE & 57.1 & - & - & 55.2 & - & - & 70.6 & - & - & 67.2 & - & - & - & - & - & 41.2 & - & - \\
+Sa2VA-4B & - & - & - & - & - & - & 73.8 & - & - & 70.0 & - & - & - & - & - & - & - & - \\
+Sa2VA-8B & 57.0 & - & - & - & - & - & 75.2 & - & - & 70.7 & - & - & 57.6 & - & - & - & - & - \\
+SVAC-1B & 60.2 & 55.8 & 64.6 & - & - & - & 71.8 & 67.5 & 76.1 & - & - & - & 49.4 & 48.1 & 50.7 & - & - & - \\
+SVAC-4B & 61.3 & 56.9 & 65.6 & - & - & - & 75.7 & 71.4 & 80.0 & - & - & - & 55.6 & 55.1 & 56.1 & - & - & - \\
+% Long-RVOS valid from Long-RVOS Table 9 (arXiv 2505.12702): Overall J&F=49.6 only.
+ReferDINO & 51.7 & - & - & 50.6 & - & - & 68.9 & 65.1 & 72.9 & 69.3 & 67.0 & 71.5 & - & - & - & 49.6 & - & - \\
+% MeViS V1/V2 official baseline source:
+%   run_tag=sa2va_qwen3_4b_mevis_valid_u_official_prompt_v2_20260314_030802
+%   V1 is computed by filtering the same run with paper_20260112_135423_mevis_valid_u_main_keys.txt.
+% DAVIS17/ReVOS values are paper-reported Sa2VA-Qwen3VL-4B numbers (no local run_tag).
+% Ref-YTVOS values are synced from todo_p1_youtubevos_qframe_sa2va_b5 baseline branch.
+% Long-RVOS baseline-only run: Sa2VA + SAM2 / uniform_prompt, B=5, 500-frame coverage, J=56.98, F=57.31, J&F=57.15.
+Sa2VA-Qwen3VL-4B & 57.1 & 52.8 & 61.4 & 55.8 & 51.5 & 60.2 & 75.9 & - & - & 70.7 & 69.0 & 72.5 & 56.7 & - & - & 57.15 & 56.98 & 57.31 \\
+\midrule
+% run_tag=paper_final_mevis_valid_u_base_qframe_wtopk_score_mg2 (MeViS V1/V2),
+% run_tag=paper_final_davis17_val_base_qframe_wtopk_score_mg2 (DAVIS17 val),
+% todo_p1_youtubevos_qframe_sa2va_b5 (Ref-YTVOS / youtubevos valid),
+% run_tag=revos_fast_metrics_chunker (ReVOS valid),
+% todo_p3_longrvos_qframe_wtopk_score_mg2_cap200 (Long-RVOS valid; 500-frame Stage1 coverage)
+\method{} (ours) & \textbf{61.7} & 57.9 & 65.6 & \textbf{59.4} & 55.6 & 63.2 & \textbf{80.1} & 76.5 & 83.7 & \textbf{73.1} & 71.2 & 75.1 & 59.1 & 56.5 & 61.6 & \textbf{63.8} & 63.3 & 64.2 \\
+\bottomrule
+\end{tabular}
+}
+\end{table*}
+\FloatBarrier
+
+\paragraph{Effect of Different Stage1 Scorers.}
+Table~\ref{tab:coast_scorer_swap} compares different Stage1 scorers under the same temporal-selection logic and the same Stage2 backend. We keep the completed MeViS V1 and DAVIS17 results, fill the synced LongCLIP result on Ref-YTVOS, and leave the remaining Ref-YTVOS scorer rows as pending placeholders.
+
+\begin{table}[tb]
+\centering
+\caption{\textbf{Effect of different Stage1 scorers on \method{}}. WindowTop-$k$, score-aware sampling with minimum gap $2$, and the same Stage2 backend (Sa2VA + SAM2) are fixed; only the Stage1 scorer is changed. The synced Ref-YTVOS LongCLIP result is filled, while the remaining scorer rows are still pending.}
+\label{tab:coast_scorer_swap}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+Stage1 scorer & MeViS V1 ($n{=}793$) & Ref-YTVOS ($n{=}834$) & DAVIS17 val ($n{=}244$) \\
+\midrule
+% Ref-YTVOS LongCLIP scorer result is synced from todo_p1_youtubevos_qframe_sa2va_b5.
+% run_tag=paper_final_mevis_valid_u_base_qframe_wtopk_score_mg2 (MeViS V1),
+% run_tag=paper_final_davis17_val_base_qframe_wtopk_score_mg2 (DAVIS17 val)
+LongCLIP & 61.7 & 73.1 & 80.1 \\
+% run_tag=paper_final_mevis_valid_u_mllmBase_wtopk_score_mg2_multiimg (MeViS V1),
+% run_tag=paper_final_davis17_val_mllmBase_wtopk_score_mg2_multiimg (DAVIS17 val)
+Generic MLLM scorer & 61.3 & 72.2 & 81.1 \\
+% run_tag=paper_final_mevis_valid_u_sa2va_wtopk_score_mg2 (MeViS V1),
+% run_tag=paper_final_davis17_val_sa2va_wtopk_score_mg2 (DAVIS17 val)
+Sa2VA-QA scorer & 60.8 & 73.2 & 78.7 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+\FloatBarrier
+
+\subsection{Key Ablations and Analysis}
+\label{sec:exp-ablation}
+
+\paragraph{The Structural Role of WindowTop-$k$.}
+Table~\ref{tab:coast_ablate_window_select} isolates WindowTop-$k$ and FrameTop-$k$ on the full MeViS V1 set. With all other settings fixed, WindowTop-$k$ improves $\mathcal{J}\&\mathcal{F}$ from 60.5 to 61.7, a gain of 1.2 points. This result supports the use of window-based temporal proposal generation over per-frame peak selection when the goal is to preserve temporally coherent evidence under a strict frame budget.
+
+\begin{table}[H]
+\centering
+\caption{\textbf{Key design ablation: WindowTop-$k$ vs FrameTop-$k$} on MeViS V1 ($n{=}793$). Only the temporal proposal module changes; the rest follows the default setting (LongCLIP scorer, score-aware sampling with minimum gap $2$, Sa2VA, and SAM2).}
+\label{tab:coast_ablate_window_select}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lc}
+\toprule
+\textbf{Proposal method} & $\mathcal{J}\&\mathcal{F}$ \\
+\midrule
+% run_tag=paper_final_mevis_valid_u_qframe_window_frame_topk_score_mg2_v1
+FrameTop-$k$ & 60.5 \\
+% run_tag=paper_final_mevis_valid_u_base_qframe_wtopk_score_mg2
+WindowTop-$k$ (ours) & \textbf{61.7} \\
+\bottomrule
+\end{tabular}
+\end{table}
+\paragraph{The Budget Trend Under the Completed Runs.}
+Fig.~\ref{fig:coast_budget_scan} visualizes the completed prompt-budget runs on MeViS V2 valid\_u (selected $n{=}907$, GT-available $n{=}869$). Both the synced official-script Sa2VA full-video baseline and the completed \method{} score-aware runs are now available at $B{=}1,3,5,7,9$. Across all five scanned budgets, \method{} remains consistently above the completed baseline.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.9\linewidth,
+    height=5.8cm,
+    xlabel={Budget $B$},
+    ylabel={$J\&F$ (\%)},
+    xmin=0.7, xmax=9.3,
+    ymin=53.5, ymax=60.2,
+    xtick={1,3,5,7,9},
+    ymajorgrids=true,
+    grid style={dashed, draw=gray!40},
+    legend style={draw=none, fill=none, at={(0.98,0.04)}, anchor=south east},
+    tick align=outside,
+]
+\addplot[
+    color=blue!70!black,
+    mark=*,
+    line width=1.1pt,
+] coordinates {(1,54.1) (3,55.0) (5,55.8) (7,56.5) (9,56.8)};
+\addlegendentry{Baseline}
+\addplot[
+    color=orange!85!black,
+    mark=*,
+    line width=1.1pt,
+] coordinates {(1,55.6) (3,59.7) (5,59.6) (7,59.2) (9,58.6)};
+\addlegendentry{Ours}
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{Frame-budget scan on MeViS V2 valid\_u}. The plot shows the synced completed runs for the official-script Sa2VA baseline (\textbf{Baseline}) and \method{} score-aware sampling (\textbf{Ours}) at $B{=}1,3,5,7,9$.}
+\label{fig:coast_budget_scan}
+\end{figure}
+\paragraph{Component-wise Stage1 Ablation.}
+Table~\ref{tab:coast_efficiency_tradeoff} rewrites the aligned MeViS ablation as a component matrix. The rows are ordered from the simplest Stage1 configuration to the full default setting, so the roles of WindowTop-$k$, clause-aware grouping, and score-aware sampling can be read step by step. The server-updated aligned-subset results are now fully backfilled.
+
+\begin{table}[tb]
+\centering
+\caption{\textbf{Component-wise ablation on the aligned MeViS subset} ($n{=}869$). $\checkmark$ means the module is enabled and $\times$ means it is off. Rows are ordered from fewer enabled Stage1 components to more. All leave-one-out rows are now filled from the server-updated runs.}
+\label{tab:coast_efficiency_tradeoff}
+\setlength{\tabcolsep}{5pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{ccc cccc}
+\toprule
+WindowTop-$k$ & Clause grouping & Score-aware & $\mathcal{J}\&\mathcal{F}$ & mean GT coverage & mean Stage2 calls & mean prompt frames \\
+\midrule
+% legacy backup from the earlier 3-row efficiency table:
+% run_tag=paper_final_ablate_mevis_valid_u_window_frame_topk
+% FrameTop-$k$ + score-aware sampling & 64.97 & 43.27 & 1.00 & 5.00 \\
+% run_tag=paper_final_ablate_mevis_valid_u_base
+% WindowTop-$k$ + score-aware sampling (ours) & 68.94 & 83.18 & 1.00 & 5.00 \\
+% run_tag=paper_final_ablate_mevis_valid_u_no_window_group
+% WindowTop-$k$ + score-aware sampling (w/o grouping) & 67.61 & 83.89 & 7.93 & 39.65 \\
+% all-off baseline: FrameTop-k + uniform sampling
+$\times$ & $\times$ & $\times$ & 57.4 & 43.49 & 8.36 & 41.81 \\
+% w/o WindowTop-k: frame_topk + clause grouping + score-aware
+$\times$ & $\checkmark$ & $\checkmark$ & 58.6 & 43.28 & 1.00 & 5.00 \\
+% w/o Score-aware sampling: WindowTop-k + clause grouping + uniform
+$\checkmark$ & $\checkmark$ & $\times$ & 58.7 & 80.60 & 1.00 & 5.00 \\
+% w/o Clause grouping
+$\checkmark$ & $\times$ & $\checkmark$ & 58.9 & 80.65 & 7.96 & 39.79 \\
+% Full model uses the tab5 MeViS V2 J&F value instead of the older 130-frame-budget row.
+$\checkmark$ & $\checkmark$ & $\checkmark$ & 59.4 & 80.61 & 1.00 & 5.00 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+\subsection{Transferability Across Stage2 Backends}
+\label{sec:exp-wrapb}
+
+Table~\ref{tab:coast_backend_swap} fixes the \method{} temporal-selection logic and only changes the Stage2 backend. The completed MeViS V1, Ref-YTVOS, and DAVIS17 columns show that the available Stage2 backends obtain positive overall gains where the synced runs already exist. The Ref-YTVOS Sa2VA row is now filled, the Qwen3VL-SAM2 row is now synced in the Long-RVOS val block, and the Long-RVOS val block now follows the same Baseline / COAST / $\Delta$ format.
+
+\begin{table}[tb]
+\centering
+\caption{\textbf{\method{} with different Stage2 backends}. Sa2VA-Qwen3VL-4B and Qwen3VL-SAM2 use the MeViS V1 / DAVIS17 full protocol ($n{=}793/244$). LISA-SAM2 uses the completed cost-matched \texttt{uniform\_prompt} MeViS V2 valid\_u / DAVIS17 run ($n{=}869/244$), where the baseline is plain LISA+SAM2 without \method{} Stage1. ReferDINO-Plus still uses the earlier cost-matched \texttt{uniform\_prompt} fixed-key subsets (MeViS $n{=}287$, DAVIS $n{=}81$). The synced Ref-YTVOS Sa2VA row uses the completed validation run with $n{=}834$; Qwen3VL-SAM2 is also synced in the Long-RVOS val block, while LISA-SAM2 and ReferDINO-Plus remain pending there. Long-RVOS val follows the same Baseline / COAST / $\Delta$ format and uses the completed 500-frame coverage run with $n{=}1326$.}
+\label{tab:coast_backend_swap}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{l ccc ccc ccc ccc}
+\toprule
+\multirow{2}{*}{Stage2 backend} & \multicolumn{3}{c}{MeViS V1 $\mathcal{J}\&\mathcal{F}$} & \multicolumn{3}{c}{Ref-YTVOS $\mathcal{J}\&\mathcal{F}$} & \multicolumn{3}{c}{DAVIS17 $\mathcal{J}\&\mathcal{F}$} & \multicolumn{3}{c}{Long-RVOS val $\mathcal{J}\&\mathcal{F}$} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10} \cmidrule(lr){11-13}
+& Baseline & \method{} & $\Delta$ & Baseline & \method{} & $\Delta$ & Baseline & \method{} & $\Delta$ & Baseline & \method{} & $\Delta$ \\
+\midrule
+% MeViS baseline source:
+%   run_tag=sa2va_qwen3_4b_mevis_valid_u_official_prompt_v2_20260314_030802
+%   V1 is computed by filtering the same run with paper_20260112_135423_mevis_valid_u_main_keys.txt.
+% DAVIS baseline is paper-reported (no local run_tag).
+% Ref-YTVOS values are synced from todo_p1_youtubevos_qframe_sa2va_b5.
+% COAST source:
+%   run_tag=paper_final_mevis_valid_u_base_qframe_wtopk_score_mg2,
+%   run_tag=paper_final_davis17_val_base_qframe_wtopk_score_mg2,
+%   run_tag=todo_p3_longrvos_qframe_wtopk_score_mg2_cap200 (Long-RVOS val J&F)
+Sa2VA-Qwen3VL-4B & 57.1 & 61.7 & +4.6 & 70.7 & 73.1 & +2.4 & 75.9 & 80.1 & +4.2 & 57.15 & 63.8 & +6.7 \\
+% run_prefix=wrap_b_baseline_vs_twostage_20260215_131526; backend=mllm-sam2
+Qwen3VL-SAM2 & 22.0 & 24.4 & +2.5 & 34.2 & 34.9 & +0.7 & 18.8 & 21.1 & +2.3 & 33.39 & 35.04 & +1.65 \\
+% run_prefix=wrap_b_baseline_vs_twostage_20260226_162956; backend=lisa-sam2
+% baseline_mode=uniform_prompt (no COAST Stage1); MeViS V2 valid_u n=869, DAVIS17 n=244
+LISA-SAM2 & 48.2 & 49.8 & +1.7 & 57.3 & 58.6 & +1.3 & 67.1 & 69.0 & +1.9 & \pending & \pending & \pending \\
+% run_prefix=wrap_b_baseline_vs_twostage_20260224_145647; backend=referdino-plus
+% Ref-YTVOS values are synced from todo_p2_youtubevos_referdino_plus_backend_b5.
+ReferDINO-Plus & 48.4 & 50.9 & +2.5 & 72.3 & 72.6 & +0.3 & 78.1 & 79.1 & +1.0 & \pending & \pending & \pending \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+\subsection{Qualitative Results}
+\label{sec:exp-qualitative}
+
+In the upper sheep example of Fig.~\ref{fig:coast_qualitative}, the instruction is not a single instant, but an action sequence that unfolds across two temporal regions: the sheep first eats from a bowl and later continues eating from a human hand. The problem with unifor   m sampling is not that it fails to cover the video entirely, but that it covers it too mechanically. If several prompt frames land before the decisive interactions, or in the gap between the two sub-events, the Stage2 segmenter receives weak references and the resulting masks become broken, drifting, or overly large.
+
+Global-similarity ranking fails for the opposite reason. Because the earlier bowl-feeding frames form strong relevance scores sooner, all five prompt frames are quickly pulled into one narrow local interval, and the later hand-feeding stage disappears from view. This is exactly the failure mode repeatedly shown in long-video MLLM qualitative analyses. Examples such as Fig.~6 in Nar-KFC suggest that pure frame ranking tends to collapse the whole budget into one temporally dense local peak.
+
+The lower cat example in Fig.~\ref{fig:coast_qualitative} shows the same structural issue from a different angle. Here the object of interest is not a feeding sequence but a motion-plus-interaction sequence: the cat first moves forward and is later bitten on the ear by another cat. Uniform sampling still wastes prompt frames on uninformative intervals, while global-similarity ranking still concentrates too much budget on whichever moment dominates the similarity score early in the clip. As a result, the Stage2 segmenter is given incomplete evidence for either the motion phase or the bite phase.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{qualitativeResult01_v0.0.1.png}\\[0.5em]
+\includegraphics[width=\linewidth]{qualitativeResult02_v0.0.1.png}
+\caption{\textbf{Qualitative comparison on two multi-clause RefVOS queries.} \textbf{Top:} ``\textit{sheep eating food from bowl then eating food from human hand}.'' \textbf{Bottom:} ``\textit{the cat that moved forward and was bitten on the ear by another cat}.'' In both examples, uniform sampling spreads the budget across the clip but does not reliably cover all decisive moments, while global-similarity ranking over-concentrates the prompt budget on one local peak. \method{} distributes the limited prompt-frame budget across temporally ordered local windows and preserves the key sub-events in both cases.}
+\label{fig:coast_qualitative}
+\end{figure}
+
+The advantage of \method{} is visible in both examples because its Stage1 components work together. The salience-map module provides a unified temporal representation, window-based temporal proposal generation groups local evidence into stable candidate regions, and clause-aware ordered coverage selection preserves the temporal order of the sub-events. As a result, the final prompt frames cover both decisive regions in each clip, and the masks remain stable across the full action sequence. Taken together, the two cases support the same conclusion as the quantitative evidence: what determines success is not one scorer in isolation, but whether a limited budget can preserve both relevance and temporal coverage at the same time.
+\FloatBarrier
+\bibliography{references}
+\bibliographystyle{unsrt}
+\end{document}

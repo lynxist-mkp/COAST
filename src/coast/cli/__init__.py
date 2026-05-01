@@ -29,7 +29,11 @@ from coast.env.gpu import check_gpu_runtime
 from coast.evaluation import build_ground_truth, compute_sample_metrics, load_gt_resources, resize_volume_nearest
 from coast.evaluation import summarize_metrics as summarize_metric_values
 from coast.methods.chunking import chunk_expression
-from coast.methods.mllm_chunker import chunk_sample_with_mllm, release_mllm_chunker_runtime
+from coast.methods.mllm_chunker import (
+    chunk_sample_with_mllm,
+    precompute_chunker_outputs,
+    release_mllm_chunker_runtime,
+)
 from coast.methods.mosaic import select_sampled_positions
 from coast.methods.stage1 import (
     StageOneResult,
@@ -351,8 +355,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     run_id = args.run_id or strftime("%Y%m%d_%H%M%S")
     exp_name = cfg.experiment.replace("/", "_")
     run_dir = Path(cfg.paths.output_root) / exp_name / run_id
-    chunker_cache = CacheManager.from_paths(cfg.paths, refresh=args.refresh_cache)
-    chunker_runner = _build_mllm_chunker_runner(cfg, chunker_cache)
     write_resolved_config(cfg, run_dir / "config.resolved.yaml")
     samples = collect_samples(cfg.dataset.name, Path(cfg.paths.data_root), cfg.dataset.split)
     keys_file = _resolve_keys_file(cfg.dataset.keys_file, Path.cwd(), ignore_missing=args.ignore_missing_keys)
@@ -408,6 +410,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             retry_mode=args.retry_mode,
             eval_metrics=cfg.runtime.eval_metrics,
         )
+    chunker_cache = CacheManager.from_paths(cfg.paths, enabled=not args.no_cache, refresh=args.refresh_cache)
+    chunker_outputs = _precompute_mllm_chunker_outputs(cfg, chunker_cache, execution_samples)
+    chunker_runner = _build_mllm_chunker_runner(cfg, chunker_cache, precomputed_outputs=chunker_outputs)
     _append_run_log(
         run_log,
         "run_start",
@@ -535,30 +540,59 @@ def _resolve_keys_file(keys_file: str | None, project_root: Path, *, ignore_miss
     raise ConfigError(f"Selected keys file is missing: {resolved}")
 
 
-def _build_mllm_chunker_runner(cfg, cache: CacheManager):
-    if not cfg.method.use_mllm_chunker:
+def _build_mllm_chunker_runner(cfg, cache: CacheManager, *, precomputed_outputs=None):
+    if not cfg.method.use_mllm_chunker or cfg.method.force_single_clause:
         return None
     model_key = cfg.method.mllm_chunker_model_key
     model_spec = cfg.models.get(model_key)
     if model_spec is None:
         raise ConfigError(f"MLLM chunker model key is not registered: {model_key}")
     model_path = str(model_spec.path)
+    precomputed = dict(precomputed_outputs or {})
+    generation_kwargs = dict(cfg.method.mllm_chunker_generation_kwargs)
+    fallback_to_rule = bool(cfg.method.mllm_chunker_fallback_to_rule)
 
     def run(sample):
+        key = sample_key(sample)
+        if key in precomputed:
+            return precomputed[key]
         return chunk_sample_with_mllm(
             sample,
             cache=cache,
             model_key=model_key,
             model_path=model_path,
+            generation_kwargs=generation_kwargs,
+            fallback_to_rule=fallback_to_rule,
         )
 
     return run
 
 
+def _precompute_mllm_chunker_outputs(cfg, cache: CacheManager, samples):
+    if not cfg.method.use_mllm_chunker or cfg.method.force_single_clause:
+        return {}
+    sample_list = list(samples)
+    if not sample_list:
+        return {}
+    model_key = cfg.method.mllm_chunker_model_key
+    model_spec = cfg.models.get(model_key)
+    if model_spec is None:
+        raise ConfigError(f"MLLM chunker model key is not registered: {model_key}")
+    return precompute_chunker_outputs(
+        sample_list,
+        cache=cache,
+        model_key=model_key,
+        model_path=str(model_spec.path),
+        batch_size=cfg.method.mllm_chunker_batch_size,
+        generation_kwargs=cfg.method.mllm_chunker_generation_kwargs,
+        fallback_to_rule=cfg.method.mllm_chunker_fallback_to_rule,
+    )
+
+
 def _validate_mllm_chunker_preflight(cfg, *, stage: str) -> None:
     if stage not in {"stage1", "stage2"}:
         return
-    if not cfg.method.use_mllm_chunker:
+    if not cfg.method.use_mllm_chunker or cfg.method.force_single_clause:
         return
     model_key = cfg.method.mllm_chunker_model_key
     model_spec = cfg.models.get(model_key)

@@ -217,3 +217,15 @@ def test_stage1_uses_mllm_chunker_runner_when_enabled() -> None:
     assert result.clause_source == "mllm"
     assert [entry["motion"] for entry in result.structured_clauses] == ["jumps", "sits"]
     assert result.clauses == ["the dog jumps", "the dog sits"]
+
+
+def test_stage1_force_single_clause_bypasses_mllm_chunker_runner() -> None:
+    result = run_stage1(
+        make_sample(frame_count=8, sentence="the dog jumps and then sits"),
+        method=MethodConfig(use_mllm_chunker=True, force_single_clause=True),
+        scorer=FakeScorer(),
+        chunker_runner=lambda sample: (_ for _ in ()).throw(AssertionError(f"runner should not be called: {sample.exp_id}")),
+    )
+
+    assert result.clause_source == "rule"
+    assert result.clauses == ["the dog jumps and then sits"]

@@ -21,7 +21,7 @@ paper/mevis_v1_main
 默认主链路：
 
 ```text
-QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeViS evaluation
+MLLM chunker -> QFrame/LongCLIP -> WindowTop-k + score-aware clip sampling -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeViS evaluation
 ```
 
 关键 method/backend 参数及含义：
@@ -30,6 +30,8 @@ QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeV
   - 使用真实 LongCLIP/QFrame 打分，而不是 `fake` 或 `from-json`。
 - `qframe_interp=true`
   - 启用 QFrame 插值逻辑，符合当前论文主线配置。
+- `use_mllm_chunker=true`
+  - 使用 Qwen3-VL-4B-Instruct 做多子句结构化拆句，而不是只依赖规则拆句。
 - `tsg_stride=4`
   - Stage1 时间采样步长。
 - `tsg_max_samples=60`
@@ -38,10 +40,18 @@ QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeV
   - 使用窗口 top-k 选择策略，而不是简单均匀采样。
 - `top_k_windows=8`
   - Stage1 保留的窗口数。
+- `multi_window_group=true`
+  - 对多子句表达启用窗口组搜索，而不是只比较单个候选窗。
+- `max_windows_per_clause=3`
+  - 每个子句最多保留 3 个候选窗参与窗口组搜索。
+- `max_window_groups=64`
+  - 限制窗口组搜索的组合数，避免表达复杂时组合爆炸。
 - `clip_frame_count=5`
   - Stage2 的 clip 级处理帧数。
 - `clip_sampling=score`
   - 根据 Stage1/QFrame 分数选 clip，而不是纯时间均匀抽样。
+- `clip_sampling_min_gap=2`
+  - 论文主线使用 `score-aware sampling + min_gap=2`，与 `61.7` 的 MeViS V1 结果对应。
 - `max_windows_to_eval=12`
   - Stage1 输出到 Stage2 的最大候选窗口数。
 - `stage2=sa2va`
@@ -50,6 +60,8 @@ QFrame/LongCLIP -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeV
   - 开启 SAM2 全视频传播。
 
 这组参数的目标是稳定复现当前 COAST 主线，而不是最大化探索空间。
+
+当前控制/稳定对照配置是 `coast_stable_uniform`。它保留相同的 MLLM chunker、`window_topk` 和多窗口组逻辑，只把 `clip_sampling` 切到 `uniform`，用于和论文主线做可比对照。
 
 ## 运行前提
 

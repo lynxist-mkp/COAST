@@ -271,6 +271,13 @@ def parse_clause_payload(text: str, expression: str = "") -> tuple[list[str], li
     return sub_queries, clauses
 
 
+def resolve_chunker_generation_kwargs(generation_kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
+    resolved = dict(DEFAULT_CHUNKER_GENERATION_KWARGS)
+    if generation_kwargs:
+        resolved.update(generation_kwargs)
+    return resolved
+
+
 def _resolve_generation_model(model_obj):
     if hasattr(model_obj, "generate"):
         return model_obj
@@ -394,10 +401,9 @@ def chunk_sample_with_mllm(
     model_key: str,
     model_path: str,
     generation_kwargs: dict[str, Any] | None = None,
+    fallback_to_rule: bool = True,
 ) -> tuple[list[str], list[dict[str, Any]], str]:
-    generation = dict(DEFAULT_CHUNKER_GENERATION_KWARGS)
-    if generation_kwargs:
-        generation.update(generation_kwargs)
+    generation = resolve_chunker_generation_kwargs(generation_kwargs)
     context_indices = select_context_frame_indices(len(sample.frame_names))
     signature = build_chunker_cache_signature(
         sample_key=sample_key(sample),
@@ -420,30 +426,35 @@ def chunk_sample_with_mllm(
             if sub_queries and clauses:
                 return sub_queries, clauses, source
 
-    import torch
+    try:
+        import torch
 
-    _context_indices, context_frames = _load_context_frames(sample)
-    model, processor, device = _load_mllm_components(model_path)
-    messages = [
-        {"role": "system", "content": LLM_CLAUSE_SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": [{"type": "image", "image": image} for image in context_frames]
-            + [{"type": "text", "text": _build_clause_user_prompt(sample.sentence)}],
-        },
-    ]
-    chat_text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    model_inputs = processor(text=[chat_text], images=context_frames, padding=True, return_tensors="pt")
-    if device is not None:
-        model_inputs = {key: (value.to(device) if torch.is_tensor(value) else value) for key, value in model_inputs.items()}
-    filtered_generation = _filter_generation_kwargs_for_model(model, generation)
-    gen_model = _resolve_generation_model(model)
-    with torch.inference_mode():
-        generated_ids = gen_model.generate(**model_inputs, **filtered_generation)
-    trimmed = [out_ids[len(in_ids) :] for in_ids, out_ids in zip(model_inputs["input_ids"], generated_ids)]
-    output_texts = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
-    raw_output = output_texts[0] if output_texts else ""
-    sub_queries, structured_clauses, clause_source = _parse_clause_payload_with_source(raw_output, expression=sample.sentence)
+        _context_indices, context_frames = _load_context_frames(sample)
+        model, processor, device = _load_mllm_components(model_path)
+        messages = [
+            {"role": "system", "content": LLM_CLAUSE_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [{"type": "image", "image": image} for image in context_frames]
+                + [{"type": "text", "text": _build_clause_user_prompt(sample.sentence)}],
+            },
+        ]
+        chat_text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        model_inputs = processor(text=[chat_text], images=context_frames, padding=True, return_tensors="pt")
+        if device is not None:
+            model_inputs = {key: (value.to(device) if torch.is_tensor(value) else value) for key, value in model_inputs.items()}
+        filtered_generation = _filter_generation_kwargs_for_model(model, generation)
+        gen_model = _resolve_generation_model(model)
+        with torch.inference_mode():
+            generated_ids = gen_model.generate(**model_inputs, **filtered_generation)
+        trimmed = [out_ids[len(in_ids) :] for in_ids, out_ids in zip(model_inputs["input_ids"], generated_ids)]
+        output_texts = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+        raw_output = output_texts[0] if output_texts else ""
+        sub_queries, structured_clauses, clause_source = _parse_clause_payload_with_source(raw_output, expression=sample.sentence)
+    except Exception:
+        if not fallback_to_rule:
+            raise
+        sub_queries, structured_clauses, clause_source = _fallback_from_expression(sample.sentence)
     if cache is not None:
         cache.write_json(
             "mllm_chunker",
@@ -459,6 +470,83 @@ def chunk_sample_with_mllm(
     return sub_queries, structured_clauses, clause_source
 
 
+def precompute_chunker_outputs(
+    samples: list[SampleEntry],
+    *,
+    cache: CacheManager | None,
+    model_key: str,
+    model_path: str,
+    batch_size: int = 1,
+    generation_kwargs: dict[str, Any] | None = None,
+    fallback_to_rule: bool = True,
+) -> dict[str, tuple[list[str], list[dict[str, Any]], str]]:
+    generation = resolve_chunker_generation_kwargs(generation_kwargs)
+    outputs: dict[str, tuple[list[str], list[dict[str, Any]], str]] = {}
+    pending: list[tuple[SampleEntry, str]] = []
+
+    for sample in samples:
+        key = sample_key(sample)
+        context_indices = select_context_frame_indices(len(sample.frame_names))
+        signature = build_chunker_cache_signature(
+            sample_key=key,
+            sentence=sample.sentence,
+            frame_dir=sample.frame_dir,
+            frame_count=len(sample.frame_names),
+            context_indices=context_indices,
+            model_key=model_key,
+            model_path=model_path,
+            generation_kwargs=generation,
+            system_prompt=LLM_CLAUSE_SYSTEM_PROMPT,
+            user_prompt_template=_build_clause_user_prompt(sample.sentence),
+        )
+        if cache is not None:
+            cached = cache.read_json("mllm_chunker", signature)
+            if cached:
+                sub_queries = [str(item).strip() for item in cached.get("sub_queries", []) if str(item).strip()]
+                clauses = _normalize_clause_entries(list(cached.get("structured_clauses") or []))
+                source = str(cached.get("clause_source") or CLAUSE_SOURCE_MLLM)
+                if sub_queries and clauses:
+                    outputs[key] = (sub_queries, clauses, source)
+                    continue
+        pending.append((sample, signature))
+
+    chunk_size = max(1, int(batch_size or 1))
+    try:
+        for start in range(0, len(pending), chunk_size):
+            batch = pending[start : start + chunk_size]
+            for sample, signature in batch:
+                key = sample_key(sample)
+                try:
+                    result = chunk_sample_with_mllm(
+                        sample,
+                        cache=None,
+                        model_key=model_key,
+                        model_path=model_path,
+                        generation_kwargs=generation,
+                        fallback_to_rule=fallback_to_rule,
+                    )
+                except Exception:
+                    if not fallback_to_rule:
+                        raise
+                    result = _fallback_from_expression(sample.sentence)
+                outputs[key] = result
+                if cache is not None:
+                    cache.write_json(
+                        "mllm_chunker",
+                        signature,
+                        {
+                            "signature": signature,
+                            "sample_key": key,
+                            "sub_queries": result[0],
+                            "structured_clauses": result[1],
+                            "clause_source": result[2],
+                        },
+                    )
+        return outputs
+    finally:
+        release_mllm_chunker_runtime()
+
+
 __all__ = [
     "CHUNKER_CACHE_VERSION",
     "CLAUSE_SOURCE_FALLBACK",
@@ -468,7 +556,9 @@ __all__ = [
     "build_chunker_cache_signature",
     "build_structured_clauses",
     "chunk_sample_with_mllm",
+    "precompute_chunker_outputs",
     "parse_clause_payload",
+    "resolve_chunker_generation_kwargs",
     "release_mllm_chunker_runtime",
     "select_context_frame_indices",
 ]

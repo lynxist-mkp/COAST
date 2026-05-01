@@ -30,6 +30,9 @@ def test_paper_mevis_v1_experiment_resolves_to_61_7_mainline(tmp_path: Path) -> 
     assert cfg.method.clip_sampling_min_gap == 2
     assert cfg.method.use_mllm_chunker is True
     assert cfg.method.mllm_chunker_model_key == "qwen3_vl_4b_instruct"
+    assert cfg.method.mllm_chunker_batch_size == 1
+    assert cfg.method.mllm_chunker_fallback_to_rule is True
+    assert cfg.method.mllm_chunker_generation_kwargs["max_new_tokens"] == 256
     assert cfg.backend.name == "sa2va"
     assert cfg.backend.sam2.enabled is True
     assert cfg.models["qwen3_vl_4b_instruct"].path.endswith("Qwen/Qwen3-VL-4B-Instruct")

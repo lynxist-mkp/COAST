@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from coast.cache import CacheManager
+from coast.config import load_resolved_config
 from coast.datasets import SampleEntry, sample_key
 from coast.evaluation import load_gt_resources
 from coast.segmentation import StageTwoResult, sample_artifact_dir_name
@@ -323,6 +325,102 @@ def test_stage1_run_writes_artifacts_and_resumes_without_changing_selected_keys(
     assert summary["stage1_failed"] == 0
     assert summary["mean_selected_frames"] == 5
     assert (run_dir / "selected_keys.txt").read_text().strip() == "mevis/vid1/0"
+
+
+def test_build_mllm_chunker_runner_prefers_precomputed_outputs(tmp_path: Path, monkeypatch) -> None:
+    from coast import cli
+
+    cfg = load_resolved_config(
+        experiment="paper/mevis_v1_main",
+        project_root=Path.cwd(),
+        env={
+            "COAST_DATA_ROOT": str(tmp_path / "data"),
+            "COAST_MODEL_ROOT": str(tmp_path / "models"),
+            "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        },
+    )
+    sample = SampleEntry(
+        dataset="mevis",
+        video="vid1",
+        exp_id="0",
+        sentence="the dog jumps and then sits",
+        frame_dir=tmp_path / "frames",
+        frame_names=[f"{idx:05d}" for idx in range(8)],
+        anno_ids=[1],
+    )
+    precomputed = {
+        sample_key(sample): (
+            ["the dog jumps", "the dog sits"],
+            [
+                {
+                    "id": 1,
+                    "clause_text": "the dog jumps",
+                    "target_entity": "the dog",
+                    "motion": "jumps",
+                    "context_entities": [],
+                    "pose_or_attributes": [],
+                    "expected_target_count": 1,
+                },
+                {
+                    "id": 2,
+                    "clause_text": "the dog sits",
+                    "target_entity": "the dog",
+                    "motion": "sits",
+                    "context_entities": [],
+                    "pose_or_attributes": [],
+                    "expected_target_count": 1,
+                },
+            ],
+            "mllm",
+        )
+    }
+
+    monkeypatch.setattr(cli, "chunk_sample_with_mllm", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("runtime should not run")))
+
+    runner = cli._build_mllm_chunker_runner(
+        cfg,
+        CacheManager(tmp_path / "cache"),
+        precomputed_outputs=precomputed,
+    )
+
+    assert runner is not None
+    assert runner(sample) == precomputed[sample_key(sample)]
+
+
+def test_precompute_mllm_chunker_outputs_skips_force_single_clause(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from coast import cli
+
+    cfg = load_resolved_config(
+        experiment="paper/mevis_v1_main",
+        project_root=Path.cwd(),
+        env={
+            "COAST_DATA_ROOT": str(tmp_path / "data"),
+            "COAST_MODEL_ROOT": str(tmp_path / "models"),
+            "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        },
+    )
+    cfg = replace(cfg, method=replace(cfg.method, force_single_clause=True))
+    sample = SampleEntry(
+        dataset="mevis",
+        video="vid1",
+        exp_id="0",
+        sentence="the dog jumps and then sits",
+        frame_dir=tmp_path / "frames",
+        frame_names=[f"{idx:05d}" for idx in range(8)],
+        anno_ids=[1],
+    )
+
+    monkeypatch.setattr(cli, "precompute_chunker_outputs", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("precompute should not run")))
+
+    outputs = cli._precompute_mllm_chunker_outputs(
+        cfg,
+        CacheManager(tmp_path / "cache"),
+        [sample],
+    )
+
+    assert outputs == {}
 
 
 def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, capsys) -> None:

@@ -105,6 +105,13 @@ def resolve_stage1_clauses(
     method: MethodConfig,
     chunker_runner=None,
 ) -> ClauseResolution:
+    if method.force_single_clause:
+        clauses = chunk_expression(sample.sentence, force_single_clause=True)
+        return ClauseResolution(
+            clauses=clauses,
+            structured_clauses=build_structured_clauses(clauses),
+            clause_source="rule",
+        )
     if method.use_mllm_chunker and chunker_runner is not None:
         clauses, structured_clauses, clause_source = chunker_runner(sample)
         return ClauseResolution(

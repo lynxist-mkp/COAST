@@ -2,13 +2,13 @@
 
 COAST 是新的 RefVOS 主仓库。`US-TSG`(/mnt/csip-500/share/fuyijun/US-TSG) 是弃用仓库；COAST 继承其中已经被证明有价值的基础能力和基础功能，并按新仓库的边界继续清理、重构和扩展。它保留可复现的实验核心、带类型的实验配置、统一的数据集样本和稳定的运行输出，同时不再继承旧仓库的历史脚本堆积和本地路径约定。
 
-当前稳定主干：`paper/mevis_v1_main`，已验证链路可以概括为：
+当前稳定论文主线：`paper/mevis_v1_main`，对应 `coast_paper61_7` method，已验证链路可以概括为：
 
 ```text
-LongCLIP/QFrame + WindowTop-k + Sa2VA + SAM2
+MLLM chunker + LongCLIP/QFrame + WindowTop-k + score-aware clip sampling + Sa2VA + SAM2
 ```
 
-`coast_paper61_7` 仍然是当前论文配置对应的 method 名，但 README 只把已经验证过、可以直接依赖的主线写成事实。关于已继承能力、未继承能力和后续重构路线，见：
+控制/稳定对照配置是 `coast_stable_uniform`。它保留相同的 Stage1 选窗逻辑，但把 `clip_sampling` 固定为 `uniform`，用于和论文主线做 cost-matched 对照。README 只把已经验证过、可以直接依赖的主线写成事实。关于已继承能力、未继承能力和后续重构路线，见：
 
 - [`docs/progress.md`](docs/progress.md)
 - [`docs/coast_inheritance_roadmap.md`](docs/coast_inheritance_roadmap.md)
@@ -76,7 +76,7 @@ uv run coast export-keys --dataset mevis --split valid_u --out keys/mevis_v1.txt
 uv run coast analyze --runs runs/paper_final/*
 ```
 
-非 dry-run 执行会按所选 stage 运行；当前主干已经进入可运行的 Stage2 基线。`paper/mevis_v1_main` 可以通过 `--stage stage2 --scoring-mode qframe --backend sa2va` 跑通 QFrame/LongCLIP、Sa2VA clip masks、SAM2 propagation 和 MeViS 评估。`stage1` 仍保留用于规划和冒烟，`fake` 和 `from-json` 仍然是轻量级打分器模式；`qframe` 会从 `COAST_LONGCLIP_ROOT` 和 ModelScope 的 `longclip_l` 检查点按需加载 LongCLIP。
+非 dry-run 执行会按所选 stage 运行；当前主干已经进入可运行的 Stage2 基线。`paper/mevis_v1_main` 可以通过 `--stage stage2 --scoring-mode qframe --backend sa2va` 跑通 MLLM chunker、QFrame/LongCLIP、Sa2VA clip masks、SAM2 propagation 和 MeViS 评估。`stage1` 仍保留用于规划和冒烟，`fake` 和 `from-json` 仍然是轻量级打分器模式；`qframe` 会从 `COAST_LONGCLIP_ROOT` 和 ModelScope 的 `longclip_l` 检查点按需加载 LongCLIP，`mllm_chunker` 默认使用 ModelScope 注册表中的 `qwen3_vl_4b_instruct`。
 
 ```bash
 uv run coast run --experiment paper/mevis_v1_main --stage stage1 --run-id smoke

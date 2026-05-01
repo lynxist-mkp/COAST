@@ -13,6 +13,18 @@ class ConfigError(ValueError):
     """Raised when a COAST config cannot be resolved safely."""
 
 
+def default_mllm_chunker_generation_kwargs() -> dict[str, Any]:
+    return {
+        "do_sample": True,
+        "top_p": 0.8,
+        "top_k": 20,
+        "temperature": 0.7,
+        "repetition_penalty": 1.0,
+        "presence_penalty": 1.5,
+        "max_new_tokens": 256,
+    }
+
+
 @dataclass(frozen=True)
 class Sam2Config:
     enabled: bool = True
@@ -52,6 +64,9 @@ class MethodConfig:
     order_penalty: float = 0.3
     use_mllm_chunker: bool = True
     mllm_chunker_model_key: str = "qwen3_vl_4b_instruct"
+    mllm_chunker_batch_size: int = 1
+    mllm_chunker_fallback_to_rule: bool = True
+    mllm_chunker_generation_kwargs: dict[str, Any] = field(default_factory=default_mllm_chunker_generation_kwargs)
 
 
 @dataclass(frozen=True)
