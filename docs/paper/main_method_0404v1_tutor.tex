@@ -1,0 +1,171 @@
+\documentclass{article}
+
+\PassOptionsToPackage{numbers,compress}{natbib}
+\usepackage{neurips2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[hypertexnames=false]{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{algorithm,algpseudocode}
+\usepackage{array,tabularx,makecell}
+\usepackage{float}
+\usepackage{placeins}
+
+\title{RefVOS}
+\author{}
+
+\newcommand*{\ie}{\textit{i.e.}}
+\newcommand*{\eg}{\textit{e.g.}}
+\newcommand*{\Method}{MethodName}
+
+\begin{document}
+
+\maketitle
+
+%%%%%%%%%%%%%%
+%%% Mehtod %%%
+%%%%%%%%%%%%%%
+\section{Method}\label{sec:method}
+\subsection{Problem Formulation: Frame Budget Constrained RefVOS}
+The keyframe selection for RefVOS task under a frame budget $B$ is fundamentally a \textit{query-conditioned budgeted temporal coverage problem with ordering constraints}. Given a video $\mathcal{V} = \{I_t\}_{t=1}^T$ and a referring expression $q$ that can be decomposed into $K$ clauses, where $T$ is the number of frames and $t$ denotes frame index, we aim to select a prompt-frame set $S$ of size at most $B$ that simultaneously maximizes semantic coverage, respects temporal precedence, and maintains diversity, thereby supplying high quality initial masks to a downstream prompt-based segmentor, \eg, Sa2VA \cite{yuan2025sa2va}, LISA \cite{lai2024lisa}, and ReferDINO-Plus \cite{liang2025referdinoplus}. 
+
+Formally, the problem is to solve the following budgeted coverage optimization:
+\begin{align}
+    \max_{S \subseteq \{1,\dots,T\}, |S| \leq B} \quad C(S) - \lambda \cdot O(S),
+\end{align}
+where $C(S)$ is a coverage score corresponding to a submodular coverage function \cite{gygli2015video} and $O(S)$ is an ordering penalty. The objective is submodular yet NP-hard under temporal precedence constraints, analogous to precedence-constrained knapsack or temporal action proposal generation \cite{gong2014diverse}. DPP theory \cite{kulesza2012determinantal} further implies that the optimal $S$ should exhibit natural repulsion for diversity \cite{kulesza2012determinantal,gong2014diverse}.
+
+Exact solution is prohibitive, thus we introduce \Method, a training-free layered greedy approximation framework, as illustrated in Fig.~\ref{xxx}. \Method decomposes the problem into four efficient modules: (i) query-conditioned temporal salience mapping, (ii) window-based temporal proposal generation, (iii) clause-aware ordered coverage selection, and (iv) diverse budgeted frame selection. This layered design inherits the theoretical advantages of submodular maximization and seqDPP \cite{gong2014diverse} while delivering RefVOS specific customizations.
+
+\textit{Objectives}. The method is designed to satisfy three desiderata: (i) prioritize the most relevant and discriminative temporal regions within budget $B$, (ii) jointly cover multiple semantic segments while preserving temporal order for multi-clause expressions, and (iii) serve as a training-free intermediate layer that seamlessly interfaces with arbitrary scorers and arbitrary prompt-based segmentors.
+
+\subsection{Query-Conditioned Temporal Salience Mapping}\label{sec:score}
+This module aims to unify outputs from heterogeneous scorers into a standardized per-frame score map, providing clean input signals for subsequent submodular coverage optimization, as shown Fig.~\ref{xxx}.
+
+Given expression $q$, we first decompose it into $K$ clauses $\{q_k\}_{k=1}^K$. \textcolor{red}{This decomposition converts a compositional query into clause-conditioned salience channels, which is important because different clauses may correspond to different temporal regions. However, the response of an individual clause need not concentrate on a single clean event: several locally similar, partially relevant, or temporally incomplete regions may attain high scores simultaneously. }
+For each clause we maintain a salience map:
+\begin{align}
+    \texttt{SalienceMaps}: q_k \mapsto \{(t, s_k(t))\},
+\end{align}
+where $s_k(t) \in [0,1]$ is the similar score between frame $I_t$ and clause $q_k$. Rather than tailoring the representation to a particular scorer, the salience maps write these potentially unstable clause-conditioned responses into a common temporal salience domain, so that the downstream stages can perform window-level surrogate optimization on a unified interface.
+
+To control cost, we score only a sparse set of positions $\mathcal{T}_s$, obtained by fixed-stride temporal sampling with stride size $4$ over the full timeline. 
+%If the resulting sampled positions exceed $N_{\max}=60$, we uniformly subsample them so that the scored positions still cover the whole video rather than only its prefix. 
+At each $t\in \mathcal{T}_s$, the scorer $f_\theta$ produces a raw response $r_k(t)$ which is normalized to $s_k(t)$ via $\psi(\cdot)$:
+\begin{align}
+    r_k(t)=f_\theta(I_t,q_k),
+    s_k(t)=\psi\big(r_k(t)\big), t\in\mathcal{T}_s.
+\end{align}
+Final scores are stored as:
+\begin{align}
+    \texttt{SalienceMaps}[q_k][t] = s_k(t),
+\end{align}
+with the unscored positions default to $s_k(t)=0$. This abstraction completely decouples the scorer from downstream selection logic, and upstream can freely swap LongCLIP, Sa2VA-QA, or any multimodal LLM.
+
+\subsection{Window-Based Temporal Proposal Generation}
+Relying solely on per-frame peaks is prone to noise. Drawing on the well-established practice of temporal action proposal generation \cite{gong2014diverse}, we first aggregate frame-level scores into local window scores and then generate candidate temporal windows, as shown in Fig.~\ref{xxx} (xxx).
+For clause $q_k$, we perform local aggregation:
+\begin{align}\label{eq:local_agg}
+    \tilde{s}_k(t) = \text{Agg}\Bigl(\{w(|\tau-t|) s_k(\tau)\}_{\tau=t-r_a}^{t+r_a}\Bigr),
+\end{align}
+where $r_a=4$ is the aggregation radius, $w(\cdot)$ is a distance-based kernel, and $\mathrm{Agg}(\cdot)$ denotes the $\mathrm{mean}$ operation. Then  we apply top-$k$ selection followed by NMS on $\tilde{s}_k(t)$ to obtain a frame center set $t_k$ for $k$-th clause, with each center $t_{k,j}$ expanded into a window:
+\begin{align}
+    W_{k,j} = [t_{k,j} - r_w, t_{k,j} + r_w],\, j\in\{1,...,|t_k|\}
+\end{align}
+where $r_w=4$ is the final window radius. In practice, we first run top-$k$ center selection on $\tilde{s}_k(t)$ and then apply NMS before expansion. This is because after local aggregation (\ie, Eq.~\ref{eq:local_agg}), a single clause-level salience mode often produces a cluster of neighboring high-score centers. Without NMS, these heavily overlapping candidates would consume the budget on essentially the same local event, leaving the later clause-aware search with redundant windows rather than genuinely distinct temporal hypotheses. Therefore, NMS serves not merely as a de-overlapping heuristic, but as a structural constraint that encourages each retained center to represent a more independent piece of temporal evidence. We expand each surviving center into a \textit{candidate window}. For clause $q_k$, the resulting candidate windows are denoted as $W_k = \{W_{k,j}\}_{j=1}^{|t_k|}$. This window proposal mechanism naturally favors \textit{locally sustained high-response segments} over isolated spikes, delivering a more robust temporal proposal structure than frame wise proposals.
+
+\subsection{Clause-Aware Ordered Coverage Selection}
+Referring expressions with multiple clauses often describe sequential actions or distinct objects, naturally requiring more than one temporal region. Therefore, our goal in this stage is to select exactly one optimal window from the available candidates for each clause to form a coherent sequence.Recall that for each clause $k \in \{1,\dots,K\}$, we have a set of candidate windows $W_k = \{W_{k,j}\}_{j=1}^{|t_k|}$. The search space of all possible window combinations is defined as the Cartesian product of these sets:
+\begin{align}
+    \mathcal{G} = W_1 \times W_2 \times \cdots \times W_K.
+\end{align}
+A specific candidate group $G \in \mathcal{G}$ is an ordered tuple $G = (W_{1,i_1}, \dots, W_{K,i_K})$, where $|G|=K$ and $i_k \in \{1, \dots, |t_k|\}$ indicates the chosen window index for the $k$-th clause. For notational simplicity, let $\hat{W}_k = W_{k,i_k}$ denote the selected window for clause $k$ within group $G$. 
+The temporal span covered by this group is defined by its union:
+\begin{align}
+    \Omega(G) = \bigcup_{k=1}^{K} \hat{W}_k.
+\end{align}
+To evaluate the quality of a group $G$, we score it based on two criteria: semantic coverage and temporal ordering. First, we locate the best-response position (anchor frame) for each clause $k$:
+\begin{align}
+    p_k(G) = \arg\max_{t \in \hat{W}_k} s_k(t).
+\end{align}
+The coverage score $C(G)$ is then computed as the average maximum salience across all $K$ clauses:
+\begin{align}
+    C(G) = \frac{1}{K}\sum_{k=1}^{K} s_k(p_k(G)).
+\end{align}
+To ensure the selected windows respect the natural chronological order of the expression, we introduce an ordering penalty $O(G)$ that penalizes reversed anchor pairs. Let $\mathcal{P} = \{(m,n) \mid 1 \le m < n \le K\}$ be the set of all valid clause index pairs. The penalty is defined as the fraction of out-of-order anchor positions:
+\begin{align}
+    O(G) = \frac{1}{|\mathcal{P}|} \sum_{(m,n) \in \mathcal{P}} \mathbb{I}(p_m(G) > p_n(G)),
+\end{align}
+where $\mathbb{I}(\cdot)$ is the indicator function, and $O(G) = 0$ when $K=1$.We select the optimal window group $G^*$ that maximizes the regularized objective:
+\begin{align}
+    G^* = \arg\max_{G \in \mathcal{G}} \left[ C(G) - \lambda \cdot O(G) \right]
+\end{align}
+The corresponding optimal union $\hat{\Omega} = \Omega(G^*)$ and its anchor frames $A = \{p_k(G^*)\}_{k=1}^K$ are then passed to the final selection module.
+
+\subsection{Diverse Budgeted Prompt-Frame Selection}
+At this stage, \Method~has identified the most relevant and temporally coherent region, represented by the ordered union $\hat{\Omega}$. The final objective is to discretize this union into a specific prompt-frame set $S$ of size $B$, which will serve as the prompt initialization for downstream segmentors.To prevent the budget from being wasted on visually redundant adjacent frames, we draw inspiration from seqDPP to implement a greedy, diverse sampling strategy constrained by a minimum temporal gap $g=2$. The selection process is strictly confined to the optimal union $t \in \hat{\Omega}$ and proceeds in two steps:
+
+\textit{Anchor Initialization}: We prioritize the most discriminative frames by initializing the set $S$ with the anchor frames $A$ extracted from the optimal group $G^*$: $S \leftarrow A$.
+
+\textit{Gap-Constrained Greedy Expansion}: If the budget is not yet exhausted ($|S| < B$), we iteratively add frames from $\hat{\Omega}$ that maximize the marginal salience gain while strictly adhering to the minimum-gap constraint. In each iteration, we define a set of valid candidates that are sufficiently distant from all currently selected frames:
+\begin{align}
+    \mathcal{C} = \left\{ t \in \hat{\Omega} \setminus S \;\middle|\; \min_{t' \in S} |t - t'| > g \right\}.
+\end{align}
+We then select the frame $t^*$ that yields the highest maximum clause score and add it to our set:
+\begin{align}
+    t^* = \arg\max_{t \in \mathcal{C}} \left( \max_{1 \le k \le K} s_k(t) \right), \quad S \leftarrow S \cup \{t^*\}.
+\end{align}
+This process repeats until $|S| = B$ or no valid candidates remain in $\mathcal{C}$. By explicitly anchoring the best clause representations and forcing temporal spread through $g$, this module bridges the gap between query relevance and the concrete, diverse frame inputs required by prompt-based segmentors.
+
+% \begin{algorithm}[t]
+% \caption{Diverse Budgeted Prompt-Frame Selection}
+% \label{alg:keyframe-selection}
+% \begin{algorithmic}[1]
+% \Require Ordered union $\Omega^\star$, selected clause windows $\{W_k^\star\}_{k=1}^{K}$, score maps $\{s_k(t)\}$, budget $B$, minimum gap $g$
+% \Ensure Prompt frame set $S$
+% \State $S \gets \emptyset$
+% \For{$k \gets 1$ to $K$}
+%     \If{$W_k^\star \neq \emptyset$}
+%         \State $t^\star \gets \arg\max_{t \in W_k^\star} s_k(t)$
+%         \If{$|t^\star-t'| > g$ for all $t' \in S$}
+%             \State $S \gets S \cup \{t^\star\}$
+%         \EndIf
+%     \EndIf
+% \EndFor
+% \State Rank all $t \in \Omega^\star \setminus S$ by $\max_k s_k(t)$ in descending order
+% \For{each ranked $t$}
+%     \If{$|S| = B$}
+%         \State \textbf{break}
+%     \EndIf
+%     \If{$|t-t'| > g$ for all $t' \in S$}
+%         \State $S \gets S \cup \{t\}$
+%     \EndIf
+% \EndFor
+% \If{$|S| < B$}
+%     \State Uniformly add frames from $\Omega^\star \setminus S$ until $|S| = B$
+% \EndIf
+% \State \Return \textsc{Sort}($S$)
+% \end{algorithmic}
+% \end{algorithm}
+
+% \subsection{Overall Inference Pipeline}\label{sec:pipeline}
+
+% The proposed \Method~does not bind to any specific backbone. As visualized in Block D of the pipeline overview, once the final prompt frames are selected, any prompt-based segmentor, \eg, Sa2VA, LISA, ReferDINO-Plus, may be plugged in as the Stage2 backend to process only those prompts and produce the final video masks.
+
+% Through its four-layer structure, \Method~realizes an efficient greedy approximation to submodular coverage and DPP repulsion. It completely decouples the frame-budget constraint of RefVOS into an independent, plug-and-play temporal scheduler, delivering substantial gains in downstream segmentation and propagation quality at fixed budget.
+
+% \input{neurips_checklist_en}
+
+
+\bibliography{references}
+\bibliographystyle{unsrt}
+
+\end{document}

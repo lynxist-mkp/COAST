@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="page-grid">
+    {% include "partials/filter_controls.html" %}
+
+    {% if page.page_state != "default" %}
+      {% with variant=page.page_state %}
+        {% include "partials/state_panel.html" %}
+      {% endwith %}
+    {% else %}
+      <div class="content-grid">
+        <section class="panel">
+          <div class="panel__header">
+            <div>
+              <h2>{{ ui.nav.runs }}</h2>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>{{ ui.table.status }}</th>
+                  <th>{{ ui.table.experiment }}</th>
+                  <th>{{ ui.table.run_id }}</th>
+                  <th>{{ ui.table.stage }}</th>
+                  <th>{{ ui.table.backend }}</th>
+                  <th>{{ ui.table.scoring_mode }}</th>
+                  <th>J</th>
+                  <th>F</th>
+                  <th>J&amp;F</th>
+                  <th>{{ ui.table.completed_selected }}</th>
+                  <th>{{ ui.table.missing_gt }}</th>
+                  <th>{{ ui.table.cache }}</th>
+                  <th>{{ ui.table.updated_at }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for run in page.runs %}
+                  <tr
+                    class="run-row{% if page.selected_run and page.selected_run.run_id == run.run_id %} is-selected{% endif %}"
+                    tabindex="0"
+                    data-run-row
+                    data-experiment="{{ run.experiment }}"
+                    data-run-id="{{ run.run_id }}"
+                    data-status-label="{{ run.status_label }}"
+                    data-status-class="{{ run.status_class }}"
+                    data-progress="{{ run.completion_ratio }}"
+                    data-cache="{{ run.cache_summary }}"
+                    data-failures="{{ run.failure_count }}"
+                    data-metrics="{{ '%.3f / %.3f / %.3f'|format(run.j_score, run.f_score, run.jf_score) }}"
+                    data-health="{{ run.health_summary }}"
+                    data-issues='{{ run.issues|tojson }}'
+                  >
+                    <td>{% include "partials/status_badge.html" %}</td>
+                    <td>
+                      <div class="metric-stack">
+                        <strong>{{ run.experiment }}</strong>
+                        <span>{{ run.issue_count }}{% if locale == 'zh' %}{{ ui.summary.issues_many }}{% elif run.issue_count == 1 %} {{ ui.summary.issues_one }}{% else %} {{ ui.summary.issues_many }}{% endif %}</span>
+                      </div>
+                    </td>
+                    <td class="mono">
+                      <a class="run-link" href="{{ request.url_for('run_detail', run_path=run.run_path) }}?lang={{ locale }}">{{ run.run_id }}</a>
+                    </td>
+                    <td>{{ run.stage }}</td>
+                    <td>{{ run.backend }}</td>
+                    <td>{{ run.scoring_mode }}</td>
+                    <td class="mono">{{ "%.3f"|format(run.j_score) }}</td>
+                    <td class="mono">{{ "%.3f"|format(run.f_score) }}</td>
+                    <td class="mono">{{ "%.3f"|format(run.jf_score) }}</td>
+                    <td class="mono">{{ run.completion_ratio }}</td>
+                    <td class="mono">{{ run.missing_gt }}</td>
+                    <td class="mono">{{ run.cache_summary }}</td>
+                    <td>
+                      <div class="metric-stack">
+                        <strong>{{ run.updated_at }}</strong>
+                        <span>{{ run.failure_count }}{% if locale == 'zh' %}{{ ui.summary.failure_events_many }}{% elif run.failure_count == 1 %} {{ ui.summary.failure_events_one }}{% else %} {{ ui.summary.failure_events_many }}{% endif %}</span>
+                      </div>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <aside class="panel summary-panel" data-selected-panel>
+          <div class="panel__header" style="padding: 0 0 1rem;">
+            <div>
+              <h3>{{ ui.summary.selected_run }}</h3>
+              <p data-selected-title>
+                {% if page.selected_run %}{{ page.selected_run.experiment }} / {{ page.selected_run.run_id }}{% else %}{{ ui.summary.no_selected_run }}{% endif %}
+              </p>
+            </div>
+            {% if page.selected_run %}
+              <span class="status-badge {{ page.selected_run.status_class }}" data-selected-status>{{ page.selected_run.status_label }}</span>
+            {% endif %}
+          </div>
+
+          <dl class="summary-list">
+            <div>
+              <dt>{{ ui.summary.progress }}</dt>
+              <dd data-selected-progress>{{ page.selected_run.completion_ratio if page.selected_run else "—" }}</dd>
+            </div>
+            <div>
+              <dt>{{ ui.summary.cache }}</dt>
+              <dd data-selected-cache>{{ page.selected_run.cache_summary if page.selected_run else "—" }}</dd>
+            </div>
+            <div>
+              <dt>{{ ui.summary.failure_count }}</dt>
+              <dd data-selected-failures>{{ page.selected_run.failure_count if page.selected_run else "—" }}</dd>
+            </div>
+          </dl>
+
+          <div class="detail-metrics">
+            <div class="detail-metric">
+              <span class="detail-metric__label">{{ ui.summary.metrics }}</span>
+              <span class="detail-metric__value" data-selected-metrics>
+                {% if page.selected_run %}{{ "%.3f / %.3f / %.3f"|format(page.selected_run.j_score, page.selected_run.f_score, page.selected_run.jf_score) }}{% else %}—{% endif %}
+              </span>
+            </div>
+            <div class="detail-metric">
+              <span class="detail-metric__label">{{ ui.summary.run_status }}</span>
+              <span class="detail-metric__value" style="font-family: var(--sans);" data-selected-status-text>
+                {% if page.selected_run %}{{ page.selected_run.status_label }}{% else %}—{% endif %}
+              </span>
+            </div>
+            <div class="detail-metric">
+              <span class="detail-metric__label">{{ ui.summary.metrics_count }}</span>
+              <span class="detail-metric__value">{{ page.selected_run.metrics_count if page.selected_run else "—" }}</span>
+            </div>
+          </div>
+
+          <div class="detail-issues">
+            <h3 style="font-size: 1.05rem;">{{ ui.summary.health_summary }}</h3>
+            <p data-selected-health>{{ page.selected_run.health_summary if page.selected_run else ui.summary.no_selected_run }}</p>
+            <h3 style="font-size: 1.05rem; margin-top: 1.2rem;">{{ ui.summary.validation_issues }}</h3>
+            <ul data-selected-issues>
+              {% if page.selected_run and page.selected_run.issues %}
+                {% for issue in page.selected_run.issues %}
+                  <li>{{ issue }}</li>
+                {% endfor %}
+              {% else %}
+                <li>{{ ui.summary.no_validation_issues }}</li>
+              {% endif %}
+            </ul>
+          </div>
+        </aside>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

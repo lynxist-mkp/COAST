@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="page-grid">
+    <section class="panel">
+      <div class="panel__header">
+        <div>
+          <h2>{{ ui.sample_review_page.title }}</h2>
+          <p class="muted">{{ ui.sample_review_page.description }}</p>
+        </div>
+      </div>
+      <form class="filters-grid" method="get" action="/sample-review">
+        <input type="hidden" name="lang" value="{{ locale }}">
+        <label>
+          {{ ui.sample_review_page.run }}
+          <select name="run_path" onchange="this.form.submit()">
+            <option value="">{{ ui.filters.all }}</option>
+            {% for option in page.run_options %}
+              <option value="{{ option.value }}" {% if page.filters.run_path == option.value %}selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          {{ ui.sample_review_page.sample }}
+          <select name="sample_key">
+            <option value="">{{ ui.filters.all }}</option>
+            {% for option in page.sample_options %}
+              <option value="{{ option.value }}" {% if page.filters.sample_key == option.value %}selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="action-button">{{ ui.sample_review_page.title }}</button>
+      </form>
+    </section>
+
+    {% if page.page_state == "selection_required" %}
+      <section class="panel state-panel">
+        <h3>{{ ui.sample_review_page.selection_required_title }}</h3>
+        <p>{{ ui.sample_review_page.selection_required_body }}</p>
+      </section>
+    {% else %}
+      <section class="panel">
+        <div class="panel__header">
+          <div>
+            <h3>{{ ui.sample_review_page.metadata_title }}</h3>
+            <p class="muted">{{ page.sample_key }}</p>
+          </div>
+          <div class="detail-actions">
+            {% if page.previous_sample_href %}
+              <a class="inline-link" href="{{ page.previous_sample_href }}">{{ ui.sample_review_page.previous_sample }}</a>
+            {% endif %}
+            {% if page.next_sample_href %}
+              <a class="inline-link" href="{{ page.next_sample_href }}">{{ ui.sample_review_page.next_sample }}</a>
+            {% endif %}
+          </div>
+        </div>
+        <div class="detail-meta-grid">
+          <div><span class="detail-metric__label">{{ ui.sample_review_page.dataset }}</span><p>{{ page.dataset }}</p></div>
+          <div><span class="detail-metric__label">{{ ui.sample_review_page.video }}</span><p>{{ page.video }}</p></div>
+          <div><span class="detail-metric__label">{{ ui.sample_review_page.exp_id }}</span><p>{{ page.exp_id }}</p></div>
+          <div><span class="detail-metric__label">{{ ui.sample_review_page.sample_key }}</span><p class="mono">{{ page.sample_key }}</p></div>
+        </div>
+        <div class="detail-issues">
+          <span class="detail-metric__label">{{ ui.sample_review_page.sentence }}</span>
+          <p>{{ page.sentence }}</p>
+        </div>
+      </section>
+
+      <div class="content-grid">
+        <section class="panel">
+          <div class="panel__header">
+            <div>
+              <h3>{{ ui.sample_review_page.preview_title }}</h3>
+            </div>
+          </div>
+          {% if page.warnings %}
+            <div class="detail-issues">
+              <ul>
+                {% for warning in page.warnings %}
+                  <li>{{ warning }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endif %}
+
+          {% if page.preview %}
+            <div class="detail-actions">
+              {% if page.preview.previous_frame_href %}
+                <a class="inline-link" href="{{ page.preview.previous_frame_href }}">{{ ui.sample_review_page.previous_frame }}</a>
+              {% endif %}
+              {% if page.preview.next_frame_href %}
+                <a class="inline-link" href="{{ page.preview.next_frame_href }}">{{ ui.sample_review_page.next_frame }}</a>
+              {% endif %}
+            </div>
+            <p class="mono">{{ page.preview.frame_name }}</p>
+            <div class="preview-grid">
+              <div>
+                <span class="detail-metric__label">{{ ui.sample_review_page.raw_frame }}</span>
+                <img class="preview-image" src="{{ page.preview.frame_href }}" alt="{{ ui.sample_review_page.raw_frame }}">
+              </div>
+              <div>
+                <span class="detail-metric__label">{{ ui.sample_review_page.mask_overlay }}</span>
+                <img class="preview-image" src="{{ page.preview.overlay_href }}" alt="{{ ui.sample_review_page.mask_overlay }}">
+              </div>
+            </div>
+          {% endif %}
+
+          <div class="detail-boundaries">
+            <h4>{{ ui.sample_review_page.metrics_title }}</h4>
+            <dl class="summary-list">
+              {% for item in page.metrics_rows %}
+                <div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
+              {% endfor %}
+            </dl>
+
+            <h4>{{ ui.sample_review_page.stage1_clauses }}</h4>
+            <ul>
+              {% for item in page.stage1_clauses %}
+                <li>{{ item }}</li>
+              {% else %}
+                <li>—</li>
+              {% endfor %}
+            </ul>
+
+            <h4>{{ ui.sample_review_page.stage1_frame_indices }}</h4>
+            <p class="mono">{{ page.stage1_frame_indices }}</p>
+
+            <h4>{{ ui.sample_review_page.stage1_selected_clip_indices }}</h4>
+            <p class="mono">{{ page.stage1_selected_clip_indices }}</p>
+
+            <h4>{{ ui.sample_review_page.stage1_candidate_windows }}</h4>
+            <ul>
+              {% for item in page.stage1_candidate_windows %}
+                <li class="mono">{{ item }}</li>
+              {% else %}
+                <li>—</li>
+              {% endfor %}
+            </ul>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel__header">
+            <div>
+              <h3>{{ ui.sample_review_page.logs_title }}</h3>
+            </div>
+          </div>
+          {% if page.log_entries %}
+            <ul class="detail-failure-list">
+              {% for item in page.log_entries %}
+                <li class="mono">{{ item }}</li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">{{ ui.sample_review_page.no_logs }}</p>
+          {% endif %}
+
+          <div class="detail-group">
+            <h4>{{ ui.detail.failure_records }}</h4>
+            {% if page.failure_records %}
+              <ul class="detail-failure-list">
+                {% for item in page.failure_records %}
+                  <li>
+                    <strong>{{ item.sample_key }}</strong>
+                    <span>{{ item.stage }} · {{ item.failure_kind }}</span>
+                    <small>{{ ui.detail.reason }}: {{ item.reason }}</small>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">{{ ui.sample_review_page.no_failures }}</p>
+            {% endif %}
+          </div>
+        </section>
+
+        <aside class="panel summary-panel">
+          <div class="panel__header" style="padding: 0 0 1rem;">
+            <div>
+              <h3>{{ ui.sample_review_page.review_title }}</h3>
+            </div>
+          </div>
+          <form method="post" action="/sample-review/review" class="filters-grid">
+            <input type="hidden" name="lang" value="{{ locale }}">
+            <input type="hidden" name="run_path" value="{{ page.filters.run_path }}">
+            <input type="hidden" name="sample_key" value="{{ page.sample_key }}">
+            <label>
+              {{ ui.sample_review_page.review_status }}
+              <select name="review_status">
+                {% for option in page.review_status_options %}
+                  <option value="{{ option }}" {% if option == page.review_status %}selected{% endif %}>{{ option }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              {{ ui.sample_review_page.tags }}
+              <input type="text" name="tags" value="{{ page.tags_text }}">
+            </label>
+            <label>
+              {{ ui.sample_review_page.note }}
+              <textarea name="note" rows="6">{{ page.note }}</textarea>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" name="bookmarked" {% if page.bookmarked %}checked{% endif %}>
+              <span>{{ ui.sample_review_page.bookmarked }}</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" name="queued_for_review" {% if page.queued_for_review %}checked{% endif %}>
+              <span>{{ ui.sample_review_page.queued_for_review }}</span>
+            </label>
+            <button type="submit" class="action-button">{{ ui.sample_review_page.save }}</button>
+          </form>
+          {% if page.review_updated_at %}
+            <p class="muted">{{ ui.sample_review_page.updated_at }}: {{ page.review_updated_at }}</p>
+          {% endif %}
+        </aside>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

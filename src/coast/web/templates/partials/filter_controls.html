@@ -1,0 +1,59 @@
+<section class="panel filters" aria-labelledby="filter-runs">
+  <div class="panel__header">
+    <div>
+      <h2 id="filter-runs">{{ ui.filters.title }}</h2>
+    </div>
+    <button type="button" class="filter-toggle" data-filter-toggle aria-expanded="true">{{ ui.filters.refine }}</button>
+  </div>
+  <div class="filters__body" data-filter-body>
+    <form class="filters-grid" method="get" action="/runs">
+      <input type="hidden" name="lang" value="{{ locale }}">
+      <label>
+        {{ ui.filters.experiment }}
+        <input type="text" name="experiment" value="{{ page.filters.experiment }}" placeholder="paper/mevis_v1_main">
+      </label>
+      <label>
+        {{ ui.filters.stage }}
+        <select name="stage">
+          <option value="">{{ ui.filters.all }}</option>
+          <option value="stage1" {% if page.filters.stage == "stage1" %}selected{% endif %}>{{ ui.filters.stage1 }}</option>
+          <option value="stage2" {% if page.filters.stage == "stage2" %}selected{% endif %}>{{ ui.filters.stage2 }}</option>
+        </select>
+      </label>
+      <label>
+        {{ ui.filters.backend }}
+        <select name="backend">
+          <option value="">{{ ui.filters.all }}</option>
+          <option value="sa2va" {% if page.filters.backend == "sa2va" %}selected{% endif %}>sa2va</option>
+        </select>
+      </label>
+      <label>
+        {{ ui.filters.scoring_mode }}
+        <select name="scoring_mode">
+          <option value="">{{ ui.filters.all }}</option>
+          <option value="qframe" {% if page.filters.scoring_mode == "qframe" %}selected{% endif %}>{{ ui.filters.qframe }}</option>
+          <option value="from-json" {% if page.filters.scoring_mode == "from-json" %}selected{% endif %}>{{ ui.filters.from_json }}</option>
+        </select>
+      </label>
+      <label>
+        {{ ui.filters.status }}
+        <select name="status">
+          <option value="">{{ ui.filters.all }}</option>
+          <option value="running" {% if page.filters.status == "running" %}selected{% endif %}>{{ ui.status_labels.running }}</option>
+          <option value="complete" {% if page.filters.status == "complete" %}selected{% endif %}>{{ ui.status_labels.complete }}</option>
+          <option value="incomplete" {% if page.filters.status == "incomplete" %}selected{% endif %}>{{ ui.status_labels.incomplete }}</option>
+          <option value="issue" {% if page.filters.status == "issue" %}selected{% endif %}>{{ ui.status_labels.issue }}</option>
+        </select>
+      </label>
+      <label>
+        {{ ui.filters.time_range }}
+        <select name="time_range">
+          <option value="">{{ ui.filters.all }}</option>
+          <option value="24h" {% if page.filters.time_range == "24h" %}selected{% endif %}>{{ ui.filters.last_24h }}</option>
+          <option value="72h" {% if page.filters.time_range == "72h" %}selected{% endif %}>{{ ui.filters.last_72h }}</option>
+          <option value="7d" {% if page.filters.time_range == "7d" %}selected{% endif %}>{{ ui.filters.last_7d }}</option>
+        </select>
+      </label>
+    </form>
+  </div>
+</section>

@@ -1,10 +1,7 @@
-# Adding A Backend
+# 添加后端
 
-Backends are declared in `configs/backend/<name>.yaml` and implemented behind
-the `coast.segmentation.Segmenter` protocol.
+后端在 `configs/backend/<name>.yaml` 中声明，并在 `coast.segmentation.Segmenter` 协议之下实现。
 
-Keep backend-specific model paths in `${model_root}` templates or local config.
-Do not commit machine absolute paths.
+后端特定的模型路径请放在 `${model_root}` 模板或本地配置中。不要提交机器上的绝对路径。
 
-The first production backend to complete should be `sa2va`, followed by
-`mllm-sam2`, `lisa`, `referdino`, and `sam3lite`.
+第一个需要完成的生产后端应该是 `sa2va`，然后依次是 `mllm-sam2`、`lisa`、`referdino` 和 `sam3lite`。

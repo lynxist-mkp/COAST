@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="{{ ui.html_lang }}" data-locale="{{ locale }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.page_title }} · COAST Web</title>
+    <link rel="stylesheet" href="{{ request.url_for('static', path='theme.css') }}">
+    <script>
+      window.COAST_WEB_UI = {{ ui | tojson }};
+      window.COAST_WEB_LOCALE = {{ locale | tojson }};
+    </script>
+    <script defer src="{{ request.url_for('static', path='app.js') }}"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar__brand">
+          <h1>COAST</h1>
+        </div>
+        <nav class="nav-list" aria-label="{{ ui.nav.aria }}">
+          {% for item in page.nav_items %}
+            <a
+              class="nav-link{% if item.active %} is-active{% endif %}{% if item.disabled %} is-disabled{% endif %}"
+              href="{{ item.href }}"
+              {% if item.disabled %}aria-disabled="true"{% endif %}
+            >
+              <strong>{{ item.label }}</strong>
+            </a>
+          {% endfor %}
+        </nav>
+      </aside>
+      <main class="main">
+        <header class="topbar">
+          <label>
+            <span class="sr-only">{{ ui.topbar.search_label }}</span>
+            <input class="search-input" type="search" placeholder="{{ ui.topbar.search_placeholder }}">
+          </label>
+          <div class="topbar__status" aria-label="{{ ui.topbar.index_status }}">
+            <strong>{{ ui.topbar.index_status }}</strong>
+            <span>{{ page.last_indexed_at }}</span>
+          </div>
+          <div class="language-switch" role="group" aria-label="{{ ui.language.aria }}">
+            <a
+              class="language-switch__item{% if locale == 'zh' %} is-active{% endif %}"
+              href="{{ request.url.include_query_params(lang='zh') }}"
+              {% if locale == 'zh' %}aria-current="true"{% endif %}
+              data-language-option
+              data-language="zh"
+            >
+              {{ ui.language.zh }}
+            </a>
+            <a
+              class="language-switch__item{% if locale == 'en' %} is-active{% endif %}"
+              href="{{ request.url.include_query_params(lang='en') }}"
+              {% if locale == 'en' %}aria-current="true"{% endif %}
+              data-language-option
+              data-language="en"
+            >
+              {{ ui.language.en }}
+            </a>
+          </div>
+          {% if page.export_enabled and page.export_href %}
+            <a class="action-button" href="{{ page.export_href }}">{{ page.export_label }}</a>
+          {% else %}
+            <button type="button" class="action-button" disabled aria-disabled="true">{{ page.export_label }}</button>
+          {% endif %}
+        </header>
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </body>
+</html>

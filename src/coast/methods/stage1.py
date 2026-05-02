@@ -7,6 +7,7 @@ from typing import Any
 from coast.config import MethodConfig
 from coast.datasets import SampleEntry, sample_key
 from coast.methods.chunking import chunk_expression
+from coast.methods.mllm_chunker import build_structured_clauses
 from coast.methods.mosaic import select_sampled_positions
 from coast.methods.windows import (
     build_per_clause_windows,
@@ -21,9 +22,18 @@ from coast.methods.windows import (
 
 
 @dataclass(frozen=True)
+class ClauseResolution:
+    clauses: list[str]
+    structured_clauses: list[dict[str, Any]]
+    clause_source: str
+
+
+@dataclass(frozen=True)
 class StageOneResult:
     sample_key: str
     clauses: list[str]
+    structured_clauses: list[dict[str, Any]]
+    clause_source: str
     frame_indices: list[int]
     scores: dict[str, dict[int, float]]
     candidate_windows: list[list[int]]
@@ -34,6 +44,8 @@ class StageOneResult:
         return {
             "sample_key": self.sample_key,
             "clauses": self.clauses,
+            "structured_clauses": self.structured_clauses,
+            "clause_source": self.clause_source,
             "frame_indices": self.frame_indices,
             "scores": {
                 clause: {str(idx): value for idx, value in frame_scores.items()}
@@ -46,9 +58,30 @@ class StageOneResult:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "StageOneResult":
+        clauses = [str(item) for item in payload.get("clauses", [])]
+        structured = payload.get("structured_clauses")
+        structured_clauses = (
+            [
+                {
+                    "id": int(item.get("id", idx + 1)),
+                    "clause_text": str(item.get("clause_text", "")).strip(),
+                    "target_entity": str(item.get("target_entity", "")).strip(),
+                    "motion": str(item.get("motion", "")).strip(),
+                    "context_entities": [str(value) for value in item.get("context_entities", [])],
+                    "pose_or_attributes": [str(value) for value in item.get("pose_or_attributes", [])],
+                    "expected_target_count": int(item.get("expected_target_count", 1)),
+                }
+                for idx, item in enumerate(structured or [])
+                if isinstance(item, dict)
+            ]
+            if structured is not None
+            else build_structured_clauses(clauses)
+        )
         return cls(
             sample_key=str(payload["sample_key"]),
-            clauses=[str(item) for item in payload.get("clauses", [])],
+            clauses=clauses,
+            structured_clauses=structured_clauses,
+            clause_source=str(payload.get("clause_source") or "rule"),
             frame_indices=[int(item) for item in payload.get("frame_indices", [])],
             scores={
                 str(clause): {int(idx): float(value) for idx, value in frame_scores.items()}
@@ -64,6 +97,34 @@ class StageOneResult:
 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False))
+
+
+def resolve_stage1_clauses(
+    sample: SampleEntry,
+    *,
+    method: MethodConfig,
+    chunker_runner=None,
+) -> ClauseResolution:
+    if method.force_single_clause:
+        clauses = chunk_expression(sample.sentence, force_single_clause=True)
+        return ClauseResolution(
+            clauses=clauses,
+            structured_clauses=build_structured_clauses(clauses),
+            clause_source="rule",
+        )
+    if method.use_mllm_chunker and chunker_runner is not None:
+        clauses, structured_clauses, clause_source = chunker_runner(sample)
+        return ClauseResolution(
+            clauses=list(clauses),
+            structured_clauses=list(structured_clauses),
+            clause_source=str(clause_source),
+        )
+    clauses = chunk_expression(sample.sentence, force_single_clause=method.force_single_clause)
+    return ClauseResolution(
+        clauses=clauses,
+        structured_clauses=build_structured_clauses(clauses),
+        clause_source="rule",
+    )
 
 
 def _score_sample(
@@ -182,11 +243,33 @@ def _select_clip_indices(
     return subsample_indices(sorted(best_union), method.clip_frame_count)
 
 
-def run_stage1(sample: SampleEntry, *, method: MethodConfig, scorer: object) -> StageOneResult:
-    clauses = chunk_expression(sample.sentence, force_single_clause=method.force_single_clause)
+def run_stage1(sample: SampleEntry, *, method: MethodConfig, scorer: object, chunker_runner=None) -> StageOneResult:
+    clause_resolution = resolve_stage1_clauses(sample, method=method, chunker_runner=chunker_runner)
     frame_count = len(sample.frame_names)
     frame_indices = select_sampled_positions(frame_count, method.tsg_stride, method.tsg_max_samples)
-    score_maps = _score_sample(scorer, sample=sample, clauses=clauses, frame_indices=frame_indices)
+    score_maps = _score_sample(scorer, sample=sample, clauses=clause_resolution.clauses, frame_indices=frame_indices)
+    return build_stage1_from_scores(
+        sample=sample,
+        method=method,
+        clauses=clause_resolution.clauses,
+        structured_clauses=clause_resolution.structured_clauses,
+        clause_source=clause_resolution.clause_source,
+        frame_indices=frame_indices,
+        score_maps=score_maps,
+    )
+
+
+def build_stage1_from_scores(
+    *,
+    sample: SampleEntry,
+    method: MethodConfig,
+    clauses: list[str],
+    structured_clauses: list[dict[str, Any]] | None = None,
+    clause_source: str = "rule",
+    frame_indices: list[int],
+    score_maps: dict[str, dict[int, float]],
+) -> StageOneResult:
+    frame_count = len(sample.frame_names)
     windows = _candidate_windows(score_maps=score_maps, frame_count=frame_count, method=method)
     selected = _select_clip_indices(
         score_maps=score_maps,
@@ -198,6 +281,8 @@ def run_stage1(sample: SampleEntry, *, method: MethodConfig, scorer: object) -> 
     return StageOneResult(
         sample_key=sample_key(sample),
         clauses=clauses,
+        structured_clauses=structured_clauses if structured_clauses is not None else build_structured_clauses(clauses),
+        clause_source=clause_source,
         frame_indices=frame_indices,
         scores=score_maps,
         candidate_windows=[list(window) for window in windows],
@@ -210,4 +295,4 @@ def artifact_name(key: str) -> str:
     return key.replace("/", "__") + ".json"
 
 
-__all__ = ["StageOneResult", "artifact_name", "run_stage1"]
+__all__ = ["ClauseResolution", "StageOneResult", "artifact_name", "build_stage1_from_scores", "resolve_stage1_clauses", "run_stage1"]

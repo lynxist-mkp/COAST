@@ -84,6 +84,27 @@ def test_stage1_result_json_round_trip_and_paper_defaults_select_score_frames() 
 
     assert result.sample_key == "mevis/vid1/0"
     assert result.clauses == ["the dog jumps", "sits"]
+    assert result.structured_clauses == [
+        {
+            "id": 1,
+            "clause_text": "the dog jumps",
+            "target_entity": "the dog jumps",
+            "motion": "",
+            "context_entities": [],
+            "pose_or_attributes": [],
+            "expected_target_count": 1,
+        },
+        {
+            "id": 2,
+            "clause_text": "sits",
+            "target_entity": "sits",
+            "motion": "",
+            "context_entities": [],
+            "pose_or_attributes": [],
+            "expected_target_count": 1,
+        },
+    ]
+    assert result.clause_source == "rule"
     assert result.frame_indices == [0, 4]
     assert result.selected_clip_indices == [2, 3, 4, 5, 6]
     assert result.method_config["clip_sampling"] == "score"
@@ -142,3 +163,69 @@ def test_from_json_scorer_drives_deterministic_stage1_selection(tmp_path: Path) 
     )
 
     assert result.selected_clip_indices == [2, 4, 6]
+
+
+def test_stage1_result_from_legacy_payload_populates_structured_clauses() -> None:
+    payload = {
+        "sample_key": "mevis/vid1/0",
+        "clauses": ["jump", "sit"],
+        "frame_indices": [0, 4],
+        "scores": {"jump": {"0": 0.5}, "sit": {"4": 0.6}},
+        "candidate_windows": [[0, 1, 2], [3, 4, 5]],
+        "selected_clip_indices": [0, 2, 4],
+        "method_config": {"clip_sampling": "score"},
+    }
+
+    result = StageOneResult.from_dict(payload)
+
+    assert result.clause_source == "rule"
+    assert [entry["clause_text"] for entry in result.structured_clauses] == ["jump", "sit"]
+    assert result.clauses == ["jump", "sit"]
+
+
+def test_stage1_uses_mllm_chunker_runner_when_enabled() -> None:
+    result = run_stage1(
+        make_sample(frame_count=8, sentence="the dog jumps and then sits"),
+        method=MethodConfig(use_mllm_chunker=True),
+        scorer=FakeScorer(),
+        chunker_runner=lambda sample: (
+            ["the dog jumps", "the dog sits"],
+            [
+                {
+                    "id": 1,
+                    "clause_text": "the dog jumps",
+                    "target_entity": "the dog",
+                    "motion": "jumps",
+                    "context_entities": [],
+                    "pose_or_attributes": [],
+                    "expected_target_count": 1,
+                },
+                {
+                    "id": 2,
+                    "clause_text": "the dog sits",
+                    "target_entity": "the dog",
+                    "motion": "sits",
+                    "context_entities": [],
+                    "pose_or_attributes": [],
+                    "expected_target_count": 1,
+                },
+            ],
+            "mllm",
+        ),
+    )
+
+    assert result.clause_source == "mllm"
+    assert [entry["motion"] for entry in result.structured_clauses] == ["jumps", "sits"]
+    assert result.clauses == ["the dog jumps", "the dog sits"]
+
+
+def test_stage1_force_single_clause_bypasses_mllm_chunker_runner() -> None:
+    result = run_stage1(
+        make_sample(frame_count=8, sentence="the dog jumps and then sits"),
+        method=MethodConfig(use_mllm_chunker=True, force_single_clause=True),
+        scorer=FakeScorer(),
+        chunker_runner=lambda sample: (_ for _ in ()).throw(AssertionError(f"runner should not be called: {sample.exp_id}")),
+    )
+
+    assert result.clause_source == "rule"
+    assert result.clauses == ["the dog jumps and then sits"]

@@ -1,0 +1,262 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="page-grid">
+    <section class="panel">
+      <div class="panel__header">
+        <div>
+          <h2>{{ ui.detail.page_title }}</h2>
+          <p class="muted">{{ page.run.experiment }} / {{ page.run.run_id }}</p>
+        </div>
+        <div class="detail-actions">
+          <a class="inline-link" href="{{ request.url_for('runs_index') }}?lang={{ locale }}">{{ ui.detail.back_to_runs }}</a>
+          <a class="inline-link" href="#failure-summary">{{ ui.detail.failure_entry }}</a>
+        </div>
+      </div>
+
+      <div class="detail-hero">
+        <div class="detail-hero__status">
+          <span class="status-badge {{ page.run.status_class }}">{{ page.run.status_label }}</span>
+          <p>{{ page.run.health_summary }}</p>
+        </div>
+        <div class="detail-metrics">
+          <div class="detail-metric">
+            <span class="detail-metric__label">{{ ui.summary.progress }}</span>
+            <span class="detail-metric__value">{{ page.run.completion_ratio }}</span>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric__label">{{ ui.summary.cache }}</span>
+            <span class="detail-metric__value">{{ page.run.cache_summary }}</span>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric__label">{{ ui.summary.failure_count }}</span>
+            <span class="detail-metric__value">{{ page.run.failure_count }}</span>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric__label">{{ ui.summary.metrics }}</span>
+            <span class="detail-metric__value">{{ "%.3f / %.3f / %.3f"|format(page.run.j_score, page.run.f_score, page.run.jf_score) }}</span>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric__label">{{ ui.table.updated_at }}</span>
+            <span class="detail-metric__value">{{ page.run.updated_at or "—" }}</span>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric__label">{{ ui.detail.method }}</span>
+            <span class="detail-metric__value">{{ page.run.method or "—" }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-meta-grid">
+        <div>
+          <span class="detail-metric__label">{{ ui.detail.run_path }}</span>
+          <p class="mono">{{ page.run.run_path }}</p>
+        </div>
+        <div>
+          <span class="detail-metric__label">{{ ui.detail.run_dir }}</span>
+          <p class="mono">{{ page.run.run_dir }}</p>
+        </div>
+      </div>
+
+      <div class="detail-issues">
+        <h3 style="font-size: 1.05rem;">{{ ui.summary.validation_issues }}</h3>
+        <ul>
+          {% if page.run.issues %}
+            {% for issue in page.run.issues %}
+              <li>{{ issue }}</li>
+            {% endfor %}
+          {% else %}
+            <li>{{ ui.summary.no_validation_issues }}</li>
+          {% endif %}
+        </ul>
+      </div>
+    </section>
+
+    <div class="content-grid">
+      <section class="panel">
+        <div class="panel__header">
+          <div>
+            <h3>{{ ui.detail.event_summary }}</h3>
+          </div>
+        </div>
+
+        {% if page.event_counts %}
+          <table class="table table--compact">
+            <thead>
+              <tr>
+                <th>{{ ui.detail.event }}</th>
+                <th>{{ ui.detail.count }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in page.event_counts %}
+                <tr>
+                  <td>{{ item.label }}</td>
+                  <td class="mono">{{ item.value }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="muted">{{ ui.detail.no_events }}</p>
+        {% endif %}
+
+        <div class="detail-boundaries">
+          <h4>{{ ui.events.stage_start }}</h4>
+          {% if page.stage_start %}
+            <table class="table table--compact">
+              <thead>
+                <tr>
+                  <th>{{ ui.filters.stage }}</th>
+                  <th>{{ ui.detail.sample_count }}</th>
+                  <th>{{ ui.detail.completed }}</th>
+                  <th>{{ ui.detail.failed }}</th>
+                  <th>{{ ui.detail.missing_gt }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in page.stage_start %}
+                  <tr>
+                    <td>{{ item.stage }}</td>
+                    <td class="mono">{{ item.sample_count }}</td>
+                    <td class="mono">{{ item.completed }}</td>
+                    <td class="mono">{{ item.failed }}</td>
+                    <td class="mono">{{ item.missing_gt }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="muted">{{ ui.detail.no_events }}</p>
+          {% endif %}
+
+          <h4>{{ ui.events.stage_end }}</h4>
+          {% if page.stage_end %}
+            <table class="table table--compact">
+              <thead>
+                <tr>
+                  <th>{{ ui.filters.stage }}</th>
+                  <th>{{ ui.detail.sample_count }}</th>
+                  <th>{{ ui.detail.completed }}</th>
+                  <th>{{ ui.detail.failed }}</th>
+                  <th>{{ ui.detail.missing_gt }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in page.stage_end %}
+                  <tr>
+                    <td>{{ item.stage }}</td>
+                    <td class="mono">{{ item.sample_count }}</td>
+                    <td class="mono">{{ item.completed }}</td>
+                    <td class="mono">{{ item.failed }}</td>
+                    <td class="mono">{{ item.missing_gt }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="muted">{{ ui.detail.no_events }}</p>
+          {% endif %}
+        </div>
+      </section>
+
+      <aside class="panel summary-panel" id="failure-summary">
+        <div class="panel__header" style="padding: 0 0 1rem;">
+          <div>
+            <h3>{{ ui.detail.failure_summary }}</h3>
+            <p>{{ page.run.health_summary }}</p>
+          </div>
+          <span class="status-badge {{ page.run.status_class }}">{{ page.run.status_label }}</span>
+        </div>
+
+        <div class="detail-group">
+          <h4>{{ ui.filters.stage }}</h4>
+          <dl class="summary-list">
+            {% for item in page.failure_counts_by_stage %}
+              <div>
+                <dt>{{ item.label }}</dt>
+                <dd>{{ item.value }}</dd>
+              </div>
+            {% else %}
+              <div>
+                <dt>{{ ui.detail.no_failures }}</dt>
+                <dd>—</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        </div>
+
+        <div class="detail-group">
+          <h4>{{ ui.summary.failure_count }}</h4>
+          <dl class="summary-list">
+            {% for item in page.failure_counts_by_kind %}
+              <div>
+                <dt>{{ item.label }}</dt>
+                <dd>{{ item.value }}</dd>
+              </div>
+            {% else %}
+              <div>
+                <dt>{{ ui.detail.no_failures }}</dt>
+                <dd>—</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        </div>
+
+        <div class="detail-group">
+          <h4>{{ ui.detail.reason }}</h4>
+          <dl class="summary-list">
+            {% for item in page.failure_counts_by_reason %}
+              <div>
+                <dt>{{ item.label }}</dt>
+                <dd>{{ item.value }}</dd>
+              </div>
+            {% else %}
+              <div>
+                <dt>{{ ui.detail.no_failures }}</dt>
+                <dd>—</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        </div>
+
+        <div class="detail-group">
+          <h4>{{ ui.detail.error_type }}</h4>
+          <dl class="summary-list">
+            {% for item in page.failure_counts_by_error_type %}
+              <div>
+                <dt>{{ item.label }}</dt>
+                <dd>{{ item.value }}</dd>
+              </div>
+            {% else %}
+              <div>
+                <dt>{{ ui.detail.no_failures }}</dt>
+                <dd>—</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        </div>
+
+        <div class="detail-group">
+          <h4>{{ ui.detail.failure_records }}</h4>
+          {% if page.failure_records %}
+            <ul class="detail-failure-list">
+              {% for item in page.failure_records %}
+                <li>
+                  <strong>{{ item.sample_key }}</strong>
+                  <span>{{ item.stage }} · {{ item.failure_kind }}</span>
+                  <small>{{ ui.detail.reason }}: {{ item.reason }}{% if item.error_type %} · {{ ui.detail.error_type }}: {{ item.error_type }}{% endif %}{% if item.error_message %} · {{ ui.detail.error_message }}: {{ item.error_message }}{% endif %}</small>
+                  {% if item.sample_review_href %}
+                    <a class="inline-link" href="{{ item.sample_review_href }}">{{ ui.failures_page.open_sample_review }}</a>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">{{ ui.detail.no_failures }}</p>
+          {% endif %}
+        </div>
+      </aside>
+    </div>
+  </div>
+{% endblock %}
