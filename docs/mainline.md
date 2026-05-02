@@ -249,12 +249,32 @@ uv run coast run \
   --stage stage2 \
   --scoring-mode qframe \
   --backend sa2va \
-  --run-id full-mevis-v1
+  --run-id full-mevis-v1 \
+  --sam2-parallel-workers -1
 ```
 
-用途：正式执行完整的 `793` key 主线 run。
+用途：正式执行完整的 `793` key 主线 run。`--sam2-parallel-workers -1` 自动根据可用 GPU 显存并行 SAM2 传播。
 
 继续条件：run 完成后通过 reports 脚本验收，而不是只看 GPU 是否退出。
+
+### GPU 批量加速
+
+QFrame 打分阶段和 SAM2 传播阶段支持自动 GPU 批量推理：
+
+- **QFrame 批量打分**：当 `scoring_mode=qframe` 且有多个样本缓存未命中时，自动将多样本帧拼合成单个 GPU batch，同时用线程池并行加载 JPEG 和 CLIP 预处理。批次大小由 `scoring_batch_size`（0=自动）和 `scoring_mem_safety_factor`（默认 0.8）控制。
+- **SAM2 并行传播**：`--sam2-parallel-workers -1` 自动根据剩余显存计算并行 worker 数（每个 worker ~8GB），用 `ProcessPoolExecutor(spawn)` 同时传播多个视频。
+
+```bash
+# 全量运行 + 全部 GPU 优化
+uv run coast run --experiment paper/mevis_v1_main --stage stage2 \
+  --scoring-mode qframe --sam2-parallel-workers -1
+
+# 手动控制批次/worker 数
+uv run coast run --experiment paper/mevis_v1_main --stage stage2 \
+  --scoring-mode qframe --sam2-parallel-workers 4
+```
+
+相关 config：`scoring_batch_size`、`scoring_mem_safety_factor`、`sam2_parallel_workers`，均在 `RuntimeConfig` 中，可通过 CLI 参数覆盖或写入实验 YAML 的 `runtime:` 块。
 
 ## 缓存与恢复语义
 

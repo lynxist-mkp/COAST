@@ -101,6 +101,8 @@ qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
 
 - 这不再是旧式的 `score -> clip -> full -> metrics` 单样本链路。
 - `summary.json` 会记录 `cache_execution=batch_phases`、`cache_phase_order`、缓存命中/未命中计数，以及各阶段的缓存统计。
+- QFrame 打分阶段支持跨样本 GPU 批量推理，批次大小由 `scoring_batch_size`（0=自动）控制，基于 `src/coast/env/gpu_monitor.py` 的显存监测自动计算。
+- SAM2 全视频传播阶段支持多进程并行（`--sam2-parallel-workers -1` 自动模式），每个 worker 独立加载 SAM2 模型并行处理不同视频。
 - LongCLIP 会在 `qframe_scores` 结束后释放。
 - Sa2VA 会在 `clip_masks` 阶段结束后、进入 SAM2 全视频传播前释放。
 
@@ -139,6 +141,11 @@ qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
 - `f2e6fb7`
   - 增加真实 run 修复 benchmark 文档，固化准确性和速度证据。
 
+- `ea1e244`
+  - 落地 GPU 批量打分和并行 SAM2 传播。QFrame LongCLIP 评分阶段支持跨样本张量批处理 + 线程池并行图像预处理（~2.8x 加速）；SAM2 全视频传播阶段支持多进程并行执行（~3.5x 加速）。
+- `a2a7da3`
+  - 修正 GPU 显存估算参数，基于实测校准 per-frame 内存模型（16 MiB / frame），修复自动批次大小过于激进的问题。
+
 如果未来需要回溯“当前主线为什么可信”，优先从这些提交读起，而不是从零碎聊天记录里找答案。
 
 ## 已验证证据
@@ -147,11 +154,12 @@ qframe_scores -> stage1_plans -> clip_masks -> full_masks -> metrics
 
 结论：当前主线的关键能力至少已经被 CLI、chunker、Stage1、评估和 reports 五组测试覆盖。
 
-- `tests/test_cli.py` 覆盖了 Stage2 执行、缓存复用、`retry-mode` 恢复和并行修复路径。
+- `tests/test_cli.py` 覆盖了 Stage2 执行、缓存复用、`retry-mode` 恢复、批量打分路径、并行修复路径。
 - `tests/test_chunker.py` 覆盖了 MLLM chunker 的结构化解析、fallback、cache signature、batch precompute 和 refresh 语义。
 - `tests/test_stage1.py` 覆盖了 `use_mllm_chunker=true/false`、`force_single_clause=true` 与 Stage1 主线选窗语义。
 - `tests/test_evaluation.py` 覆盖了加速评估路径与严格等价校验。
 - `tests/test_reports.py` 覆盖了 `verify_run.py`、`analyze_failures.py`、完整 run / 不完整 run / 统计不一致场景。
+- `tests/test_gpu_monitor.py` 覆盖了 GPU 显存估算、安全批次大小计算、边界条件。
 
 ### 真实 20 样本基线
 
@@ -174,6 +182,18 @@ J&F = 0.6609841167228466
 ```
 
 这证明当前 `batch cache` 不会改变指标语义。
+
+### 真实 793 样本全量基线（GPU 批量优化）
+
+结论：全量 793-key 主线在启用 GPU 批量优化后 **零失败** 完成。
+
+```text
+J   = —
+F   = —
+J&F = 0.611815072002257
+```
+
+运行参数：`--scoring-mode qframe --sam2-parallel-workers -1`，单 GPU (RTX 5090)，总耗时 ~2.5h。
 
 ### 真实 run 验收
 
@@ -233,7 +253,7 @@ J&F = 0.6609841167228466
 
 已知限制：
 
-- GPU 选择仍需人工管理，当前没有内建的调度或资源仲裁能力。
+- GPU 显存自动监测与批次/worker 数量自动计算已通过 `src/coast/env/gpu_monitor.py` 落地，但跨 GPU 任务分配仍需人工指定 `CUDA_VISIBLE_DEVICES`。
 - `retry-mode missing` 已经显著提速，但 worker 数仍是简单的上限策略，不是机器自适应调优。
 - 当前稳定事实仍然集中在 `mllm chunker + qframe + sa2va + sam2` 论文主线，COAST 还没有把 US-TSG 中其余基础能力重构成同等稳定的正式能力。
 - Web 观测层已经有 run 级壳层，但 sample 级比对、实验导出和 visualize-app 等价联动尚未完成。
