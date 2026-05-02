@@ -951,7 +951,6 @@ def _run_stage2_samples_cached(
                             compute_safe_batch_size,
                             estimate_per_sample_memory,
                             get_gpu_free_memory,
-                            LONGCLIP_MODEL_BYTES,
                         )
 
                         free_bytes = get_gpu_free_memory()
@@ -966,7 +965,7 @@ def _run_stage2_samples_cached(
                         batch_size = compute_safe_batch_size(
                             per_sample_costs,
                             free_bytes,
-                            LONGCLIP_MODEL_BYTES,
+                            0,  # free_bytes already accounts for loaded models
                             safety_factor=cfg.runtime.scoring_mem_safety_factor,
                         )
                     except Exception:

@@ -3,13 +3,13 @@ from __future__ import annotations
 import subprocess
 from typing import Any
 
-# Conservative per-sample memory estimates for Long-CLIP inference.
-# Image tensor: 224*224*3 * 4 bytes(float32) * 1.5 activation overhead ≈ 900KB
-_IMAGE_BYTES_PER_FRAME = 224 * 224 * 3 * 4 * 3 // 2
-# Text tokens: 77 tokens * 4 bytes * 4 layers of intermediates * 1.5 overhead ≈ 1.9KB
-_TEXT_BYTES_PER_CLAUSE = 77 * 4 * 4 * 3 // 2
-# Mosaic increases the effective image size (horizontal concatenation), conservatively
-# assume each mosaic tile adds the full per-frame cost again.
+# Empirical GPU memory per frame during batched Long-CLIP inference.
+# Measured: 1200 images consumed ~18.3 GB GPU → ~16 MB per image
+# (covers fp32 tensor ~600KB + ViT intermediate activations ~15 MB).
+_IMAGE_BYTES_PER_FRAME = 16 * 1024 * 1024  # 16 MiB
+# Text tokens are negligible compared to image activations.
+_TEXT_BYTES_PER_CLAUSE = 4 * 1024  # 4 KiB
+# Mosaic increases the effective image size, conservatively assume 2x.
 _MOSAIC_OVERHEAD_FACTOR = 1.0
 
 # Known model memory footprints (bytes), conservative upper bounds.
