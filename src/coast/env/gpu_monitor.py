@@ -15,6 +15,8 @@ _MOSAIC_OVERHEAD_FACTOR = 1.0
 # Known model memory footprints (bytes), conservative upper bounds.
 LONGCLIP_MODEL_BYTES = 4 * 1024**3  # ~4 GB ViT-L/14
 SAM2_MODEL_BYTES = 6 * 1024**3  # ~6 GB sam2-hiera-large
+SA2VA_MODEL_BYTES = 8 * 1024**3  # ~8 GB Sa2VA-Qwen3-VL-4B
+QWEN3VL_4B_MODEL_BYTES = 8 * 1024**3  # ~8 GB Qwen3-VL-4B-Instruct (MLLM chunker)
 
 
 def get_gpu_free_memory(device_id: int = 0) -> int:
@@ -112,6 +114,9 @@ def _torch_memory_report(device_id: int = 0) -> dict[str, Any]:
 
 __all__ = [
     "LONGCLIP_MODEL_BYTES",
+    "QWEN3VL_4B_MODEL_BYTES",
+    "SA2VA_MODEL_BYTES",
+    "SAM2_MODEL_BYTES",
     "compute_safe_batch_size",
     "estimate_per_sample_memory",
     "get_gpu_free_memory",

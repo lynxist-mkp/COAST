@@ -128,8 +128,8 @@ def test_precompute_chunker_outputs_reuses_cache_and_refreshes(tmp_path: Path, m
     samples = [_sample("0"), _sample("1")]
     calls: list[str] = []
 
-    def fake_chunk(sample, *, cache, model_key, model_path, generation_kwargs=None, fallback_to_rule=True):
-        del cache, generation_kwargs, fallback_to_rule
+    def fake_chunk(sample, *, cache, model_key, model_path, generation_kwargs=None, fallback_to_rule=True, attn_impl=None, resize_long_edge=None):
+        del cache, generation_kwargs, fallback_to_rule, attn_impl, resize_long_edge
         calls.append(sample.exp_id)
         return (
             [f"clause-{sample.exp_id}"],
@@ -137,7 +137,20 @@ def test_precompute_chunker_outputs_reuses_cache_and_refreshes(tmp_path: Path, m
             module.CLAUSE_SOURCE_MLLM,
         )
 
+    def fake_batch_chunk(samples, *, model_key, model_path, generation_kwargs=None, fallback_to_rule=True, attn_impl=None, resize_long_edge=None):
+        del model_key, model_path, generation_kwargs, fallback_to_rule, attn_impl, resize_long_edge
+        results: list[tuple[list[str], list[dict], str]] = []
+        for sample in samples:
+            calls.append(sample.exp_id)
+            results.append((
+                [f"clause-{sample.exp_id}"],
+                module.build_structured_clauses([f"clause-{sample.exp_id}"]),
+                module.CLAUSE_SOURCE_MLLM,
+            ))
+        return results
+
     monkeypatch.setattr(module, "chunk_sample_with_mllm", fake_chunk)
+    monkeypatch.setattr(module, "chunk_samples_batch", fake_batch_chunk)
 
     cache = CacheManager(tmp_path / "cache")
     first = module.precompute_chunker_outputs(
@@ -200,3 +213,47 @@ def test_precompute_chunker_outputs_falls_back_to_rule_when_runtime_fails(tmp_pa
     assert sub_queries == ["the dog jumps", "sits"]
     assert [entry["clause_text"] for entry in structured] == sub_queries
     assert source == module.CLAUSE_SOURCE_FALLBACK
+
+
+def test_ensure_nonempty_clauses_returns_clauses_when_valid() -> None:
+    module = _chunker_module()
+    clauses = [
+        {"id": 1, "clause_text": "the dog jumps", "target_entity": "the dog"},
+        {"id": 2, "clause_text": "the dog sits", "target_entity": "the dog"},
+    ]
+    result_clauses, sub_queries = module._ensure_nonempty_clauses("the dog jumps and then sits", clauses)
+    assert sub_queries == ["the dog jumps", "the dog sits"]
+    assert result_clauses == clauses
+
+
+def test_ensure_nonempty_clauses_falls_back_to_single_clause_when_empty() -> None:
+    module = _chunker_module()
+    result_clauses, sub_queries = module._ensure_nonempty_clauses("the dog jumps", [])
+    assert sub_queries == ["the dog jumps"]
+    assert result_clauses[0]["clause_text"] == "the dog jumps"
+    assert result_clauses[0]["target_entity"] == "the dog jumps"
+    assert result_clauses[0]["id"] == 1
+    assert result_clauses[0]["motion"] == ""
+
+
+def test_ensure_nonempty_clauses_filters_empty_clause_text() -> None:
+    module = _chunker_module()
+    # Truly empty string clause_text — filtered out by truthiness check
+    clauses = [
+        {"id": 1, "clause_text": "", "target_entity": ""},
+        {"id": 2, "clause_text": "", "target_entity": ""},
+    ]
+    result_clauses, sub_queries = module._ensure_nonempty_clauses("the dog jumps and then sits", clauses)
+    assert sub_queries == ["the dog jumps and then sits"]
+    assert result_clauses[0]["clause_text"] == "the dog jumps and then sits"
+
+
+def test_parse_clause_payload_with_source_uses_ensure_nonempty() -> None:
+    module = _chunker_module()
+    sub_queries, clauses, source = module._parse_clause_payload_with_source(
+        '{"clauses": [{"id": 1, "clause_text": ""}]}',
+        expression="the dog jumps and then sits",
+    )
+    assert sub_queries == ["the dog jumps and then sits"]
+    assert clauses[0]["clause_text"] == "the dog jumps and then sits"
+    assert source == module.CLAUSE_SOURCE_MLLM

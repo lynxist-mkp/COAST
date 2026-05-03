@@ -76,6 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--refresh-cache", action="store_true", help="Recompute and overwrite cache entries touched by this run.")
     run.add_argument("--retry-mode", choices=["none", "failed", "missing"], default="none", help="Retry only failed or missing stage2 samples from the existing run.")
     run.add_argument("--sam2-parallel-workers", type=int, default=None, help="Number of parallel SAM2 workers (0=sequential, -1=auto). Default: 0.")
+    run.add_argument("--sa2va-parallel-workers", type=int, default=None, help="Number of parallel Sa2VA workers (0=sequential, -1=auto). Default: 0.")
+    run.add_argument("--mllm-chunker-batch-size", type=int, default=None, help="MLLM chunker batch size (0=auto, 1=sequential). Default: 0.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
 
     sweep = sub.add_parser("sweep", help="Resolve a sweep config.")
@@ -345,6 +347,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         runtime_overrides["scores_file"] = args.scores_file
     if args.sam2_parallel_workers is not None:
         runtime_overrides["sam2_parallel_workers"] = args.sam2_parallel_workers
+    if args.sa2va_parallel_workers is not None:
+        runtime_overrides["sa2va_parallel_workers"] = args.sa2va_parallel_workers
+    if args.mllm_chunker_batch_size is not None:
+        runtime_overrides["mllm_chunker_batch_size"] = args.mllm_chunker_batch_size
     if runtime_overrides:
         cfg = replace(cfg, runtime=replace(cfg.runtime, **runtime_overrides))
     if args.dry_run:
@@ -554,6 +560,8 @@ def _build_mllm_chunker_runner(cfg, cache: CacheManager, *, precomputed_outputs=
     precomputed = dict(precomputed_outputs or {})
     generation_kwargs = dict(cfg.method.mllm_chunker_generation_kwargs)
     fallback_to_rule = bool(cfg.method.mllm_chunker_fallback_to_rule)
+    attn_impl = cfg.method.mllm_chunker_attn_impl
+    resize_long_edge = cfg.method.resize_long_edge
 
     def run(sample):
         key = sample_key(sample)
@@ -566,6 +574,8 @@ def _build_mllm_chunker_runner(cfg, cache: CacheManager, *, precomputed_outputs=
             model_path=model_path,
             generation_kwargs=generation_kwargs,
             fallback_to_rule=fallback_to_rule,
+            attn_impl=attn_impl,
+            resize_long_edge=resize_long_edge,
         )
 
     return run
@@ -581,14 +591,31 @@ def _precompute_mllm_chunker_outputs(cfg, cache: CacheManager, samples):
     model_spec = cfg.models.get(model_key)
     if model_spec is None:
         raise ConfigError(f"MLLM chunker model key is not registered: {model_key}")
+    batch_size = cfg.runtime.mllm_chunker_batch_size
+    if batch_size <= 0:
+        try:
+            from coast.env.gpu_monitor import (
+                QWEN3VL_4B_MODEL_BYTES,
+                get_gpu_free_memory,
+            )
+            free_bytes = get_gpu_free_memory()
+            available = max(0, int((free_bytes - QWEN3VL_4B_MODEL_BYTES) * cfg.runtime.mllm_chunker_mem_safety_factor))
+            # Conservative: ~500 MB per sample (2 frames + vision encoder activations + KV cache)
+            per_sample_bytes = 500 * 1024 * 1024
+            memory_based = max(1, available // per_sample_bytes)
+            batch_size = max(1, min(len(sample_list), memory_based, 4))
+        except Exception:
+            batch_size = 1
     return precompute_chunker_outputs(
         sample_list,
         cache=cache,
         model_key=model_key,
         model_path=str(model_spec.path),
-        batch_size=cfg.method.mllm_chunker_batch_size,
+        batch_size=batch_size,
         generation_kwargs=cfg.method.mllm_chunker_generation_kwargs,
         fallback_to_rule=cfg.method.mllm_chunker_fallback_to_rule,
+        attn_impl=cfg.method.mllm_chunker_attn_impl,
+        resize_long_edge=cfg.method.resize_long_edge,
     )
 
 
@@ -665,7 +692,7 @@ def _resolve_frame_path(sample, frame_index: int) -> Path:
     raise FileNotFoundError(f"Frame image not found for {sample_key(sample)}: {name}")
 
 
-def _load_sample_frames(sample) -> list[object]:
+def _load_sample_frames(sample, resize_long_edge: int | None = None) -> list[object]:
     try:
         from PIL import Image
     except Exception as exc:  # pragma: no cover - optional GPU/runtime dependency
@@ -673,7 +700,15 @@ def _load_sample_frames(sample) -> list[object]:
     frames = []
     for idx in range(len(sample.frame_names)):
         with Image.open(_resolve_frame_path(sample, idx)) as image:
-            frames.append(image.convert("RGB"))
+            img = image.convert("RGB")
+            if resize_long_edge and resize_long_edge > 0:
+                w, h = img.size
+                long_edge = max(w, h)
+                if long_edge > resize_long_edge:
+                    scale = resize_long_edge / long_edge
+                    new_size = (int(round(w * scale)), int(round(h * scale)))
+                    img = img.resize(new_size, Image.BILINEAR)
+            frames.append(img)
     return frames
 
 
@@ -739,7 +774,7 @@ def _run_stage2_samples(
                 continue
             stage1_completed += 1
             try:
-                frames = _load_sample_frames(sample)
+                frames = _load_sample_frames(sample, cfg.method.resize_long_edge)
                 clip_indices = [idx for idx in stage1_result.selected_clip_indices if 0 <= idx < len(frames)]
                 if not clip_indices:
                     raise RuntimeError("Stage1 selected no valid clip frames")
@@ -1154,6 +1189,9 @@ def _run_stage2_samples_cached(
                 stage2_failed += 1
 
         clipped_contexts: list[dict[str, object]] = []
+        sa2va_pending: list[dict[str, object]] = []
+        _sa2va_parallel = cfg.runtime.sa2va_parallel_workers != 0
+
         for context in planned_contexts:
             sample = context["sample"]
             key = str(context["key"])
@@ -1175,9 +1213,29 @@ def _run_stage2_samples_cached(
                     clip_payload = json.loads(clip_cache_result.read_text())
                     prediction_text = str(clip_payload.get("prediction_text") or "")
                     clip_indices = [int(item) for item in clip_payload.get("clip_indices", clip_indices)]
+                elif _sa2va_parallel:
+                    _append_run_log(run_log, "cache_miss", stage="clip_masks", kind="clip_mask", key=key)
+                    sa2va_pending.append(
+                        {
+                            "sample": {
+                                "dataset": sample.dataset,
+                                "video": sample.video,
+                                "exp_id": sample.exp_id,
+                                "sentence": sample.sentence,
+                                "frame_dir": str(sample.frame_dir),
+                                "frame_names": list(sample.frame_names),
+                            },
+                            "key": key,
+                            "clip_indices": clip_indices,
+                            "clip_fp": clip_fp,
+                            "clip_cache_dir": str(clip_cache_dir),
+                            "clip_mask_path": str(clip_mask_path),
+                        }
+                    )
+                    continue
                 else:
                     _append_run_log(run_log, "cache_miss", stage="clip_masks", kind="clip_mask", key=key)
-                    frames = _load_sample_frames(sample)
+                    frames = _load_sample_frames(sample, cfg.method.resize_long_edge)
                     clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
                     if not clip_indices:
                         raise RuntimeError("Stage1 selected no valid clip frames")
@@ -1222,6 +1280,71 @@ def _run_stage2_samples_cached(
                     error_message=str(exc),
                 )
                 stage2_failed += 1
+
+        # Phase 3b: Parallel Sa2VA clip mask execution.
+        if sa2va_pending:
+            worker_count = cfg.runtime.sa2va_parallel_workers
+            if worker_count < 0:
+                worker_count = _sa2va_worker_count(len(sa2va_pending))
+            _append_run_log(
+                run_log,
+                "batch_sa2va",
+                stage="clip_masks",
+                worker_count=worker_count,
+                pending_count=len(sa2va_pending),
+            )
+            try:
+                import multiprocessing
+                ctx = multiprocessing.get_context("spawn")
+                _sa2va_chunk_size = 50
+                outcomes: list[dict[str, object]] = []
+                with ProcessPoolExecutor(
+                    max_workers=worker_count,
+                    mp_context=ctx,
+                    initializer=_init_sa2va_worker,
+                    initargs=(str(cfg.backend.model_path), cfg.method.resize_long_edge),
+                ) as pool:
+                    for _chunk_start in range(0, len(sa2va_pending), _sa2va_chunk_size):
+                        _chunk = sa2va_pending[_chunk_start : _chunk_start + _sa2va_chunk_size]
+                        try:
+                            outcomes.extend(pool.map(_sa2va_clip_mask_worker, _chunk, chunksize=1))
+                        except Exception:
+                            for _entry in _chunk:
+                                try:
+                                    outcomes.append(_sa2va_clip_mask_worker(_entry))
+                                except Exception as _exc:
+                                    outcomes.append({"status": "failed", "error_message": str(_exc)})
+                # Merge parallel results back into clipped_contexts.
+                for payload, outcome in zip(sa2va_pending, outcomes):
+                    oc_key = str(payload["key"])
+                    status = str(outcome.get("status") or "")
+                    if status == "ok":
+                        for octx in planned_contexts:
+                            if str(octx.get("key")) == oc_key:
+                                octx["clip_fp"] = str(payload["clip_fp"])
+                                octx["clip_indices"] = [int(i) for i in outcome.get("clip_indices", payload["clip_indices"])]
+                                octx["clip_mask_path"] = Path(str(payload["clip_mask_path"]))
+                                octx["prediction_text"] = str(outcome.get("prediction_text") or "")
+                                clipped_contexts.append(octx)
+                                _append_run_log(run_log, "cache_write", stage="clip_masks", kind="clip_mask", key=oc_key)
+                                break
+                    else:
+                        error_msg = str(outcome.get("error_message") or status)
+                        state.record_skip(oc_key, f"stage2_failed:Sa2VA:{error_msg}")
+                        _append_run_log(
+                            run_log, "sample_failed", stage="stage2", key=oc_key,
+                            error_type="Sa2VAWorkerError", error_message=error_msg,
+                        )
+                        stage2_failed += 1
+            except Exception as exc:
+                for payload in sa2va_pending:
+                    oc_key = str(payload["key"])
+                    state.record_skip(oc_key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                    _append_run_log(
+                        run_log, "sample_failed", stage="stage2", key=oc_key,
+                        error_type=type(exc).__name__, error_message=str(exc),
+                    )
+                    stage2_failed += 1
         _release_sa2va_runtime()
 
         # Phase 4: SAM2 full-video propagation.
@@ -1286,7 +1409,7 @@ def _run_stage2_samples_cached(
                         continue
                     else:
                         _append_run_log(run_log, "cache_miss", stage="full_masks", kind="full_mask", key=key)
-                        frames = _load_sample_frames(sample)
+                        frames = _load_sample_frames(sample, cfg.method.resize_long_edge)
                         full_masks = propagate_with_sam2(
                             frames=frames,
                             clip_indices=clip_indices,
@@ -1359,6 +1482,8 @@ def _run_stage2_samples_cached(
             try:
                 import multiprocessing
                 ctx = multiprocessing.get_context("spawn")
+                _sam2_chunk_size = 50
+                outcomes: list[dict[str, object]] = []
                 with ProcessPoolExecutor(
                     max_workers=worker_count,
                     mp_context=ctx,
@@ -1368,9 +1493,19 @@ def _run_stage2_samples_cached(
                         str(cfg.backend.sam2.checkpoint),
                         cfg.backend.sam2.device,
                         True,
+                        cfg.method.resize_long_edge,
                     ),
                 ) as pool:
-                    outcomes = list(pool.map(_sam2_propagate_worker, sam2_pending, chunksize=1))
+                    for _chunk_start in range(0, len(sam2_pending), _sam2_chunk_size):
+                        _chunk = sam2_pending[_chunk_start : _chunk_start + _sam2_chunk_size]
+                        try:
+                            outcomes.extend(pool.map(_sam2_propagate_worker, _chunk, chunksize=1))
+                        except Exception:
+                            for _entry in _chunk:
+                                try:
+                                    outcomes.append(_sam2_propagate_worker(_entry))
+                                except Exception as _exc:
+                                    outcomes.append({"status": "failed", "error_message": str(_exc)})
             except Exception as pool_exc:
                 _append_run_log(
                     run_log,
@@ -1379,12 +1514,13 @@ def _run_stage2_samples_cached(
                     error_type=type(pool_exc).__name__,
                     error_message=str(pool_exc),
                 )
-                # Fall back: mark all pending as failed
+                # Final fallback: run each pending sample sequentially
+                outcomes = []
                 for entry in sam2_pending:
-                    key = str(entry["key"])
-                    state.record_skip(key, f"stage2_failed:sam2_pool:{pool_exc}")
-                    stage2_failed += 1
-                outcomes = []  # skip the per-entry loop below
+                    try:
+                        outcomes.append(_sam2_propagate_worker(entry))
+                    except Exception as _exc:
+                        outcomes.append({"status": "failed", "error_message": str(_exc)})
 
             for entry, outcome in zip(sam2_pending, outcomes):
                 key = str(entry["key"])
@@ -1688,13 +1824,29 @@ def _init_sam2_worker(
     sam2_checkpoint: str,
     device: str,
     apply_postprocessing: bool,
+    resize_long_edge: int | None = None,
 ) -> None:
     global _SAM2_WORKER_CONTEXT
+    import os as _os
+    import torch as _torch
+
+    _num_gpus = _torch.cuda.device_count()
+    _needed = 8 * 1024**3  # SAM2 model + frames ≈ 8GB
+    _gpu_id = 0
+    _start = _os.getpid() % _num_gpus
+    for _offset in range(_num_gpus):
+        _g = (_start + _offset) % _num_gpus
+        _free, _ = _torch.cuda.mem_get_info(_g)
+        if _free >= _needed:
+            _gpu_id = _g
+            break
+    _torch.cuda.set_device(_gpu_id)
     _SAM2_WORKER_CONTEXT = {
         "sam2_config": sam2_config,
         "sam2_checkpoint": sam2_checkpoint,
-        "device": device,
+        "device": f"cuda:{_gpu_id}" if _num_gpus > 1 else device,
         "apply_postprocessing": apply_postprocessing,
+        "resize_long_edge": resize_long_edge,
     }
 
 
@@ -1725,7 +1877,8 @@ def _sam2_propagate_worker(payload: dict[str, object]) -> dict[str, object]:
     if mask_array is None:
         raise RuntimeError("clip masks are invalid")
 
-    frames = _load_sample_frames(sample)
+    _resize = ctx.get("resize_long_edge")
+    frames = _load_sample_frames(sample, int(_resize) if _resize else None)
     predictor = build_sam2_video_predictor(
         config_file=str(ctx["sam2_config"]),
         ckpt_path=str(ctx["sam2_checkpoint"]),
@@ -1788,13 +1941,135 @@ def _sam2_worker_count(job_count: int) -> int:
     if job_count < 1:
         return 0
     try:
+        import torch as _torch
         from coast.env.gpu_monitor import SAM2_MODEL_BYTES, get_gpu_free_memory
 
+        _num_gpus = _torch.cuda.device_count()
         free_bytes = get_gpu_free_memory()
         # Conservative: SAM2 model (~6GB) + ~2GB per video for frames/activations
         per_worker_bytes = SAM2_MODEL_BYTES + 2 * 1024**3
         available = int(free_bytes * 0.8)
-        max_by_memory = max(1, available // per_worker_bytes)
+        workers_per_gpu = max(1, available // per_worker_bytes)
+        # Scale across GPUs, cap at 1 worker per GPU
+        max_by_memory = min(workers_per_gpu * _num_gpus, _num_gpus)
+    except Exception:
+        max_by_memory = 2
+    return max(1, min(job_count, max_by_memory, os.cpu_count() or 4))
+
+
+_SA2VA_WORKER_CONTEXT: dict[str, object] | None = None
+
+
+def _init_sa2va_worker(sa2va_model_path: str, resize_long_edge: int | None = None) -> None:
+    global _SA2VA_WORKER_CONTEXT
+    import os as _os
+    import torch as _torch
+
+    _num_gpus = _torch.cuda.device_count()
+    _needed = 10 * 1024**3  # Sa2VA model + frames ≈ 10GB
+    _gpu_id = 0
+    _start = _os.getpid() % _num_gpus
+    for _offset in range(_num_gpus):
+        _g = (_start + _offset) % _num_gpus
+        _free, _ = _torch.cuda.mem_get_info(_g)
+        if _free >= _needed:
+            _gpu_id = _g
+            break
+    _torch.cuda.set_device(_gpu_id)
+    _SA2VA_WORKER_CONTEXT = {
+        "sa2va_model_path": sa2va_model_path,
+        "gpu_id": _gpu_id,
+        "resize_long_edge": resize_long_edge,
+    }
+
+
+def _sa2va_clip_mask_worker(payload: dict[str, object]) -> dict[str, object]:
+    import torch
+    from coast.datasets import SampleEntry
+    from coast.segmentation.sa2va import load_sa2va_resources, build_official_refvos_prompt
+    from coast.segmentation import normalize_masks_array
+
+    ctx = _SA2VA_WORKER_CONTEXT
+    if ctx is None:
+        raise RuntimeError("Sa2VA worker context not initialized")
+
+    model_path = Path(str(ctx["sa2va_model_path"]))
+    resources = load_sa2va_resources(model_path)
+
+    sample_dict = payload["sample"]
+    sample = SampleEntry(
+        dataset=str(sample_dict["dataset"]),
+        video=str(sample_dict["video"]),
+        exp_id=str(sample_dict["exp_id"]),
+        sentence=str(sample_dict["sentence"]),
+        frame_dir=Path(sample_dict["frame_dir"]),
+        frame_names=list(sample_dict["frame_names"]),
+        anno_ids=list(sample_dict["anno_ids"]) if sample_dict.get("anno_ids") else None,
+    )
+    clip_indices = [int(i) for i in payload["clip_indices"]]
+    clip_fp = str(payload["clip_fp"])
+    clip_cache_dir = Path(str(payload["clip_cache_dir"]))
+    clip_mask_path = Path(str(payload["clip_mask_path"]))
+
+    _resize = ctx.get("resize_long_edge")
+    frames = _load_sample_frames(sample, int(_resize) if _resize else None)
+    clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
+    if not clip_indices:
+        raise RuntimeError("Stage1 selected no valid clip frames")
+    clip_frames = [frames[idx] for idx in clip_indices]
+
+    prompt = build_official_refvos_prompt(sample.sentence)
+    try:
+        with torch.inference_mode():
+            result = resources.model.predict_forward(
+                video=clip_frames,
+                text=prompt,
+                processor=resources.processor,
+            )
+    except Exception as exc:
+        raise RuntimeError(f"Sa2VA predict_forward failed: {exc}") from exc
+
+    masks = None
+    if isinstance(result, dict) and result.get("prediction_masks"):
+        masks = result["prediction_masks"][0]
+    mask_array = normalize_masks_array(masks)
+    if mask_array is None:
+        raise RuntimeError("Sa2VA returned no valid prediction_masks")
+
+    np.save(clip_mask_path, mask_array)
+    clip_cache_dir.mkdir(parents=True, exist_ok=True)
+    _write_mask_cache(
+        cache_dir=clip_cache_dir,
+        mask_name="clip_masks.npy",
+        mask_array=mask_array,
+        metadata={
+            "fingerprint": clip_fp,
+            "sample_key": str(payload.get("key") or ""),
+            "clip_indices": clip_indices,
+            "prediction_text": str(result.get("prediction") or "") if isinstance(result, dict) else "",
+        },
+    )
+    return {
+        "status": "ok",
+        "prediction_text": str(result.get("prediction") or "") if isinstance(result, dict) else "",
+        "clip_indices": clip_indices,
+    }
+
+
+def _sa2va_worker_count(job_count: int) -> int:
+    if job_count < 1:
+        return 0
+    try:
+        import torch as _torch
+        from coast.env.gpu_monitor import SA2VA_MODEL_BYTES, get_gpu_free_memory
+
+        _num_gpus = _torch.cuda.device_count()
+        free_bytes = get_gpu_free_memory()
+        # Conservative: Sa2VA model (~8GB) + ~1GB per video for frames/activations
+        per_worker_bytes = SA2VA_MODEL_BYTES + 1 * 1024**3
+        available = int(free_bytes * 0.8)
+        workers_per_gpu = max(1, available // per_worker_bytes)
+        max_by_memory = min(workers_per_gpu * _num_gpus, _num_gpus)
     except Exception:
         max_by_memory = 2
     return max(1, min(job_count, max_by_memory, os.cpu_count() or 4))

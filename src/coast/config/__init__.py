@@ -67,6 +67,8 @@ class MethodConfig:
     mllm_chunker_batch_size: int = 1
     mllm_chunker_fallback_to_rule: bool = True
     mllm_chunker_generation_kwargs: dict[str, Any] = field(default_factory=default_mllm_chunker_generation_kwargs)
+    mllm_chunker_attn_impl: str | None = None
+    resize_long_edge: int | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,9 @@ class RuntimeConfig:
     scoring_batch_size: int = 0
     scoring_mem_safety_factor: float = 0.8
     sam2_parallel_workers: int = 0
+    sa2va_parallel_workers: int = 0
+    mllm_chunker_batch_size: int = 0
+    mllm_chunker_mem_safety_factor: float = 0.8
 
 
 @dataclass(frozen=True)

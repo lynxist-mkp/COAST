@@ -220,6 +220,35 @@ def _extract_bullets(raw: str) -> list[str]:
     return lines
 
 
+def _ensure_nonempty_clauses(expression: str, clauses: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Guarantee at least one clause; fall back to the original expression when the model outputs empty."""
+    cleaned_expr = (expression or "").strip()
+    if clauses:
+        sub_queries = [entry.get("clause_text", "").strip() for entry in clauses if entry.get("clause_text")]
+        if sub_queries:
+            return clauses, sub_queries
+    if not cleaned_expr:
+        return [], []
+    fallback_clause = {
+        "id": 1,
+        "clause_text": cleaned_expr,
+        "target_entity": cleaned_expr,
+        "motion": "",
+        "context_entities": [],
+        "pose_or_attributes": [],
+        "expected_target_count": 1,
+    }
+    print("[mllmChunker] Model returned empty clauses; using single-clause fallback from the input sentence.")
+    return [fallback_clause], [cleaned_expr]
+
+
+def _save_debug(raw: str) -> None:
+    try:
+        Path("/tmp/mllm_chunker_raw.txt").write_text(raw)
+    except Exception:
+        pass
+
+
 def _fallback_from_expression(expression: str) -> tuple[list[str], list[dict[str, Any]], str]:
     sub_queries = chunk_expression(expression, force_single_clause=False)
     return sub_queries, build_structured_clauses(sub_queries), CLAUSE_SOURCE_FALLBACK
@@ -253,8 +282,9 @@ def _parse_clause_payload_with_source(text: str, *, expression: str) -> tuple[li
         entries = list(parsed)
     if entries:
         clauses = _normalize_clause_entries(entries)
+        clauses, sub_queries = _ensure_nonempty_clauses(expression, clauses)
         if clauses:
-            return [entry["clause_text"] for entry in clauses], clauses, CLAUSE_SOURCE_MLLM
+            return sub_queries, clauses, CLAUSE_SOURCE_MLLM
     bullets = _extract_bullets(text)
     if bullets:
         clauses = build_structured_clauses(bullets)
@@ -304,9 +334,10 @@ def _filter_generation_kwargs_for_model(model_obj, kwargs: dict[str, Any]) -> di
     return {key: value for key, value in kwargs.items() if value is not None and key in allowed}
 
 
-def _load_mllm_components(model_path: str):
+def _load_mllm_components(model_path: str, attn_impl: str | None = None):
     global _MLLM_MODEL, _MLLM_PROCESSOR, _MLLM_DEVICE, _MLLM_CACHE_KEY
-    if _MLLM_MODEL is not None and _MLLM_CACHE_KEY == model_path:
+    _cache_key_parts = (model_path, attn_impl)
+    if _MLLM_MODEL is not None and _MLLM_CACHE_KEY == _cache_key_parts:
         return _MLLM_MODEL, _MLLM_PROCESSOR, _MLLM_DEVICE
 
     import torch
@@ -322,15 +353,30 @@ def _load_mllm_components(model_path: str):
     loader = AutoModelForCausalLM
     if getattr(config, "model_type", "") in {"qwen2_vl", "qwen3_vl", "qwen3vl"}:
         loader = AutoModelForImageTextToText
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "torch_dtype": "auto",
-        "device_map": "auto",
         "trust_remote_code": True,
     }
+    if attn_impl:
+        kwargs["attn_implementation"] = attn_impl
+    # Prefer single-GPU loading to avoid cross-device communication overhead
+    # during batched generation.  Falls back to device_map="auto" if OOM.
     try:
         model = loader.from_pretrained(model_path, **kwargs)
+        if torch.cuda.is_available():
+            model.to(torch.device("cuda"))
+    except (torch.cuda.OutOfMemoryError, RuntimeError):
+        kwargs["device_map"] = "auto"
+        try:
+            model = loader.from_pretrained(model_path, **kwargs)
+        except Exception:
+            model = AutoModelForVision2Seq.from_pretrained(model_path, **kwargs)
     except Exception:
-        model = AutoModelForVision2Seq.from_pretrained(model_path, **kwargs)
+        kwargs["device_map"] = "auto"
+        try:
+            model = loader.from_pretrained(model_path, **kwargs)
+        except Exception:
+            model = AutoModelForVision2Seq.from_pretrained(model_path, **kwargs)
     processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
     model.eval()
     device = None
@@ -344,7 +390,7 @@ def _load_mllm_components(model_path: str):
     _MLLM_MODEL = model
     _MLLM_PROCESSOR = processor
     _MLLM_DEVICE = device
-    _MLLM_CACHE_KEY = model_path
+    _MLLM_CACHE_KEY = _cache_key_parts
     return model, processor, device
 
 
@@ -383,14 +429,22 @@ def _resolve_frame_path(sample: SampleEntry, frame_index: int) -> Path:
     raise FileNotFoundError(f"Frame image not found for {sample_key(sample)}: {name}")
 
 
-def _load_context_frames(sample: SampleEntry):
+def _load_context_frames(sample: SampleEntry, resize_long_edge: int | None = None):
     from PIL import Image
 
     context_indices = select_context_frame_indices(len(sample.frame_names))
     frames = []
     for index in context_indices:
         with Image.open(_resolve_frame_path(sample, index)) as image:
-            frames.append(image.convert("RGB"))
+            img = image.convert("RGB")
+            if resize_long_edge and resize_long_edge > 0:
+                w, h = img.size
+                long_edge = max(w, h)
+                if long_edge > resize_long_edge:
+                    scale = resize_long_edge / long_edge
+                    new_size = (int(round(w * scale)), int(round(h * scale)))
+                    img = img.resize(new_size, Image.BILINEAR)
+            frames.append(img)
     return context_indices, frames
 
 
@@ -402,6 +456,8 @@ def chunk_sample_with_mllm(
     model_path: str,
     generation_kwargs: dict[str, Any] | None = None,
     fallback_to_rule: bool = True,
+    attn_impl: str | None = None,
+    resize_long_edge: int | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], str]:
     generation = resolve_chunker_generation_kwargs(generation_kwargs)
     context_indices = select_context_frame_indices(len(sample.frame_names))
@@ -429,8 +485,8 @@ def chunk_sample_with_mllm(
     try:
         import torch
 
-        _context_indices, context_frames = _load_context_frames(sample)
-        model, processor, device = _load_mllm_components(model_path)
+        _context_indices, context_frames = _load_context_frames(sample, resize_long_edge)
+        model, processor, device = _load_mllm_components(model_path, attn_impl)
         messages = [
             {"role": "system", "content": LLM_CLAUSE_SYSTEM_PROMPT},
             {
@@ -443,14 +499,89 @@ def chunk_sample_with_mllm(
         model_inputs = processor(text=[chat_text], images=context_frames, padding=True, return_tensors="pt")
         if device is not None:
             model_inputs = {key: (value.to(device) if torch.is_tensor(value) else value) for key, value in model_inputs.items()}
-        filtered_generation = _filter_generation_kwargs_for_model(model, generation)
         gen_model = _resolve_generation_model(model)
-        with torch.inference_mode():
-            generated_ids = gen_model.generate(**model_inputs, **filtered_generation)
-        trimmed = [out_ids[len(in_ids) :] for in_ids, out_ids in zip(model_inputs["input_ids"], generated_ids)]
-        output_texts = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
-        raw_output = output_texts[0] if output_texts else ""
-        sub_queries, structured_clauses, clause_source = _parse_clause_payload_with_source(raw_output, expression=sample.sentence)
+
+        def _token_count(tensor) -> int:
+            try:
+                return int(tensor.shape[-1])
+            except Exception:
+                return -1
+
+        def _generate_and_parse(label: str, gen_kwargs: dict) -> tuple[str, list[str], list[dict[str, Any]], str]:
+            filtered_kwargs = _filter_generation_kwargs_for_model(model, dict(gen_kwargs))
+            dbg_kwargs = {
+                "max_new_tokens": filtered_kwargs.get("max_new_tokens"),
+                "min_new_tokens": filtered_kwargs.get("min_new_tokens"),
+                "do_sample": filtered_kwargs.get("do_sample"),
+                "top_p": filtered_kwargs.get("top_p"),
+                "top_k": filtered_kwargs.get("top_k"),
+                "temperature": filtered_kwargs.get("temperature"),
+                "repetition_penalty": filtered_kwargs.get("repetition_penalty"),
+                "presence_penalty": filtered_kwargs.get("presence_penalty"),
+            }
+            print(f"[mllmChunker] Attempt={label} kwargs={dbg_kwargs}")
+            with torch.inference_mode():
+                generated_ids = gen_model.generate(**model_inputs, **filtered_kwargs)
+            trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(model_inputs["input_ids"], generated_ids)]
+            output_texts = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+            raw = output_texts[0] if output_texts else ""
+            input_len = _token_count(model_inputs.get("input_ids"))
+            gen_len = _token_count(generated_ids)
+            delta = gen_len - input_len if (input_len >= 0 and gen_len >= 0) else -1
+            print(f"[mllmChunker] Attempt={label} tokens_generated={delta}, raw_len={len(raw)}")
+            if raw:
+                print(f"[mllmChunker] Attempt={label} raw head: {raw[:400]}")
+            sub_queries, structured_clauses, clause_source = _parse_clause_payload_with_source(raw, expression=sample.sentence)
+            return raw, sub_queries, structured_clauses, clause_source
+
+        attempts: list[tuple[str, dict]] = [("primary", dict(generation))]
+        fallback_kwargs = dict(generation)
+        try:
+            fallback_max_tokens = int(fallback_kwargs.get("max_new_tokens", 1024) or 1024)
+        except Exception:
+            fallback_max_tokens = 1024
+        fallback_kwargs.update({
+            "do_sample": False,
+            "top_p": 1.0,
+            "top_k": 1,
+            "temperature": 0.0,
+            "repetition_penalty": 1.0,
+            "presence_penalty": 0.0,
+            "max_new_tokens": max(128, min(fallback_max_tokens, 512)),
+        })
+        fallback_kwargs["min_new_tokens"] = min(64, fallback_kwargs["max_new_tokens"])
+        if fallback_kwargs != attempts[0][1]:
+            attempts.append(("fallback", fallback_kwargs))
+
+        last_raw = ""
+        sub_queries: list[str] = []
+        structured_clauses: list[dict[str, Any]] = []
+        clause_source = CLAUSE_SOURCE_FALLBACK
+        for label, kwargs in attempts:
+            raw_text, sub_queries, structured_clauses, clause_source = _generate_and_parse(label, kwargs)
+            last_raw = raw_text
+            if sub_queries and structured_clauses:
+                if label != "primary":
+                    print("[mllmChunker] Parsed after fallback greedy generation.")
+                try:
+                    clause_texts = [c.get("clause_text", "").strip() for c in structured_clauses]
+                    print(f"[mllmChunker] Parsed clauses: {clause_texts}")
+                except Exception:
+                    pass
+                break
+            if label == "primary" and len(attempts) > 1:
+                print("[mllmChunker] Primary generation unparsable; retrying with greedy settings...")
+
+        if not sub_queries:
+            print("[mllmChunker] Both attempts failed to parse JSON; dumping raw output.")
+            preview = last_raw.strip().replace("\n", " ")[:400]
+            print(f'[mllmChunker] Raw output could not be parsed. Preview: "{preview}"')
+            print(f"[mllmChunker] Full raw saved to /tmp/mllm_chunker_raw.txt (len={len(last_raw)})")
+            if last_raw:
+                snippet = last_raw[:1200]
+                print(f"[mllmChunker] Raw head (truncated to 1200 chars): {snippet}")
+            _save_debug(last_raw)
+            sub_queries, structured_clauses, clause_source = _fallback_from_expression(sample.sentence)
     except Exception:
         if not fallback_to_rule:
             raise
@@ -470,6 +601,131 @@ def chunk_sample_with_mllm(
     return sub_queries, structured_clauses, clause_source
 
 
+def _resolve_batch_frame_path(sample: SampleEntry, frame_index: int) -> Path:
+    if frame_index < 0 or frame_index >= len(sample.frame_names):
+        raise IndexError(f"Frame index out of range for {sample_key(sample)}: {frame_index}")
+    name = str(sample.frame_names[frame_index])
+    raw = sample.frame_dir / name
+    candidates = [raw]
+    if raw.suffix:
+        candidates.append(raw.with_suffix(raw.suffix.lower()))
+    else:
+        candidates.extend(raw.with_suffix(ext) for ext in (".jpg", ".jpeg", ".png", ".bmp"))
+    stem = raw.stem
+    candidates.extend(sample.frame_dir / f"{stem}{ext}" for ext in (".jpg", ".jpeg", ".png", ".bmp"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"Frame image not found for {sample_key(sample)}: {name}")
+
+
+def chunk_samples_batch(
+    samples: list[SampleEntry],
+    *,
+    model_key: str,
+    model_path: str,
+    generation_kwargs: dict[str, Any] | None = None,
+    fallback_to_rule: bool = True,
+    attn_impl: str | None = None,
+    resize_long_edge: int | None = None,
+) -> list[tuple[list[str], list[dict[str, Any]], str]]:
+    """Chunk multiple samples with a single batched MLLM forward pass.
+
+    Collects prompts and context frames from all samples, packs them into one
+    ``model.generate`` call, then splits and parses the outputs per-sample.
+    Samples whose outputs fail to parse are retried one-at-a-time via
+    ``chunk_sample_with_mllm``.
+    """
+    from PIL import Image
+
+    import torch
+
+    generation = resolve_chunker_generation_kwargs(generation_kwargs)
+    model, processor, device = _load_mllm_components(model_path, attn_impl)
+    gen_model = _resolve_generation_model(model)
+
+    chat_texts: list[str] = []
+    images: list[list[Image.Image]] = []
+    expressions: list[str] = []
+    valid_indices: list[int] = []
+    results: list[tuple[list[str], list[dict[str, Any]], str]] = [([], [], CLAUSE_SOURCE_FALLBACK) for _ in samples]
+
+    for idx, sample in enumerate(samples):
+        try:
+            ctx_indices = select_context_frame_indices(len(sample.frame_names))
+            ctx_images: list[Image.Image] = []
+            for fi in ctx_indices:
+                with Image.open(_resolve_batch_frame_path(sample, fi)) as img:
+                    ctx_images.append(img.convert("RGB"))
+            messages = [
+                {"role": "system", "content": LLM_CLAUSE_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [{"type": "image", "image": img} for img in ctx_images]
+                    + [{"type": "text", "text": _build_clause_user_prompt(sample.sentence)}],
+                },
+            ]
+            chat_text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            chat_texts.append(chat_text)
+            images.append(ctx_images)
+            expressions.append(sample.sentence)
+            valid_indices.append(idx)
+        except Exception:
+            if fallback_to_rule:
+                results[idx] = _fallback_from_expression(sample.sentence)
+            continue
+
+    if not chat_texts:
+        return results
+
+    filtered_kwargs = _filter_generation_kwargs_for_model(model, dict(generation))
+    try:
+        dbg_kwargs = {
+            "max_new_tokens": filtered_kwargs.get("max_new_tokens"),
+            "do_sample": filtered_kwargs.get("do_sample"),
+            "top_p": filtered_kwargs.get("top_p"),
+            "top_k": filtered_kwargs.get("top_k"),
+            "temperature": filtered_kwargs.get("temperature"),
+        }
+        print(f"[mllmChunker][batch] Gen kwargs: {dbg_kwargs}, batch_size={len(chat_texts)}")
+    except Exception:
+        pass
+
+    model_inputs = processor(text=chat_texts, images=images, padding=True, return_tensors="pt")
+    if device is not None:
+        model_inputs = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in model_inputs.items()}
+
+    with torch.inference_mode():
+        generated_ids = gen_model.generate(**model_inputs, **filtered_kwargs)
+    trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(model_inputs["input_ids"], generated_ids)]
+    output_texts = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+
+    for local_idx, global_idx in enumerate(valid_indices):
+        raw = output_texts[local_idx] if local_idx < len(output_texts) else ""
+        try:
+            sub_queries, clauses, source = _parse_clause_payload_with_source(raw, expression=expressions[local_idx])
+        except Exception:
+            sub_queries, clauses, source = [], [], CLAUSE_SOURCE_FALLBACK
+        if sub_queries and clauses:
+            results[global_idx] = (sub_queries, clauses, source)
+        else:
+            # Batch parse failed for this sample; retry one-at-a-time
+            try:
+                results[global_idx] = chunk_sample_with_mllm(
+                    samples[global_idx],
+                    cache=None,
+                    model_key=model_key,
+                    model_path=model_path,
+                    generation_kwargs=generation_kwargs,
+                    fallback_to_rule=fallback_to_rule,
+                )
+            except Exception:
+                if fallback_to_rule:
+                    results[global_idx] = _fallback_from_expression(samples[global_idx].sentence)
+
+    return results
+
+
 def precompute_chunker_outputs(
     samples: list[SampleEntry],
     *,
@@ -479,6 +735,8 @@ def precompute_chunker_outputs(
     batch_size: int = 1,
     generation_kwargs: dict[str, Any] | None = None,
     fallback_to_rule: bool = True,
+    attn_impl: str | None = None,
+    resize_long_edge: int | None = None,
 ) -> dict[str, tuple[list[str], list[dict[str, Any]], str]]:
     generation = resolve_chunker_generation_kwargs(generation_kwargs)
     outputs: dict[str, tuple[list[str], list[dict[str, Any]], str]] = {}
@@ -514,34 +772,63 @@ def precompute_chunker_outputs(
     try:
         for start in range(0, len(pending), chunk_size):
             batch = pending[start : start + chunk_size]
-            for sample, signature in batch:
-                key = sample_key(sample)
-                try:
-                    result = chunk_sample_with_mllm(
-                        sample,
-                        cache=None,
-                        model_key=model_key,
-                        model_path=model_path,
-                        generation_kwargs=generation,
-                        fallback_to_rule=fallback_to_rule,
-                    )
-                except Exception:
-                    if not fallback_to_rule:
-                        raise
-                    result = _fallback_from_expression(sample.sentence)
-                outputs[key] = result
-                if cache is not None:
-                    cache.write_json(
-                        "mllm_chunker",
-                        signature,
-                        {
-                            "signature": signature,
-                            "sample_key": key,
-                            "sub_queries": result[0],
-                            "structured_clauses": result[1],
-                            "clause_source": result[2],
-                        },
-                    )
+            if chunk_size > 1:
+                batch_samples = [sample for sample, _sig in batch]
+                batch_results = chunk_samples_batch(
+                    batch_samples,
+                    model_key=model_key,
+                    model_path=model_path,
+                    generation_kwargs=generation,
+                    fallback_to_rule=fallback_to_rule,
+                    attn_impl=attn_impl,
+                    resize_long_edge=resize_long_edge,
+                )
+                for (sample, signature), result in zip(batch, batch_results):
+                    key = sample_key(sample)
+                    outputs[key] = result
+                    if cache is not None:
+                        cache.write_json(
+                            "mllm_chunker",
+                            signature,
+                            {
+                                "signature": signature,
+                                "sample_key": key,
+                                "sub_queries": result[0],
+                                "structured_clauses": result[1],
+                                "clause_source": result[2],
+                            },
+                        )
+            else:
+                for sample, signature in batch:
+                    key = sample_key(sample)
+                    try:
+                        result = chunk_sample_with_mllm(
+                            sample,
+                            cache=None,
+                            model_key=model_key,
+                            model_path=model_path,
+                            generation_kwargs=generation,
+                            fallback_to_rule=fallback_to_rule,
+                            attn_impl=attn_impl,
+                            resize_long_edge=resize_long_edge,
+                        )
+                    except Exception:
+                        if not fallback_to_rule:
+                            raise
+                        result = _fallback_from_expression(sample.sentence)
+                    outputs[key] = result
+                    if cache is not None:
+                        cache.write_json(
+                            "mllm_chunker",
+                            signature,
+                            {
+                                "signature": signature,
+                                "sample_key": key,
+                                "sub_queries": result[0],
+                                "structured_clauses": result[1],
+                                "clause_source": result[2],
+                            },
+                        )
         return outputs
     finally:
         release_mllm_chunker_runtime()
@@ -556,6 +843,7 @@ __all__ = [
     "build_chunker_cache_signature",
     "build_structured_clauses",
     "chunk_sample_with_mllm",
+    "chunk_samples_batch",
     "precompute_chunker_outputs",
     "parse_clause_payload",
     "resolve_chunker_generation_kwargs",

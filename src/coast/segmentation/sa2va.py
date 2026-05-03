@@ -54,7 +54,7 @@ def load_sa2va_resources(model_path: Path) -> Sa2VAResources:
     import torch
     from transformers import AutoModelForCausalLM, AutoProcessor
 
-    dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+    dtype = torch.float16 if torch.cuda.is_available() else torch.float32
     model = AutoModelForCausalLM.from_pretrained(
         str(model_path),
         torch_dtype=dtype,

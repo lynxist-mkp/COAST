@@ -26,3 +26,5 @@ clip_sampling_min_gap: 2
 max_windows_to_eval: 12
 order_penalty: 0.3
 use_mllm_chunker: true
+mllm_chunker_attn_impl: "flash_attention_2"
+resize_long_edge: 960
