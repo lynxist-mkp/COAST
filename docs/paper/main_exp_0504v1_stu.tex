@@ -431,6 +431,44 @@ Fig.~\ref{fig:coast_budget_scan} visualizes the completed prompt-budget runs on 
 \caption{\textbf{Frame-budget scan on MeViS V2 valid\_u}. The plot shows the synced completed runs for the official-script Sa2VA baseline (\textbf{Baseline}) and \method{} score-aware sampling (\textbf{Ours}) at $B{=}1,3,5,7,9$.}
 \label{fig:coast_budget_scan}
 \end{figure}
+
+\paragraph{Window Radius Sensitivity.}
+Fig.~\ref{fig:coast_window_radius_scan} sweeps the window-proposal radius $r_w \in \{1,2,4,6,8\}$ on MeViS V2 valid\_u with all other settings fixed at their defaults ($B{=}5$, WindowTop-$k$, clause grouping, score-aware sampling, LongCLIP scorer). The baseline uniform-sampling curve is independent of $r_w$ and serves as a fixed reference at $J\&F{=}55.8$. The plot reveals an inverted-U sensitivity pattern: $r_w{=}1$ yields $J\&F{=}58.0$, with the narrow window capturing insufficient temporal context; $r_w{=}4$ reaches the optimum at $J\&F{=}59.4$; and $r_w{=}6,8$ drop to $58.9$, as the over-wide windows introduce surrounding noise that dilutes prompt-frame precision. The overall variation ($\pm0.7$ around the optimum) is modest, indicating that \method{} is reasonably robust to the choice of window radius.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.9\linewidth,
+    height=5.8cm,
+    xlabel={Window radius $r_w$},
+    ylabel={$J\&F$ (\%)},
+    xmin=0.5, xmax=8.5,
+    ymin=55.0, ymax=60.2,
+    xtick={1,2,4,6,8},
+    ymajorgrids=true,
+    grid style={dashed, draw=gray!40},
+    legend style={draw=none, fill=none, at={(0.98,0.04)}, anchor=south east},
+    tick align=outside,
+]
+\addplot[
+    color=blue!70!black,
+    mark=*,
+    line width=1.1pt,
+] coordinates {(1,55.8) (2,55.8) (4,55.8) (6,55.8) (8,55.8)};
+\addlegendentry{Baseline}
+\addplot[
+    color=orange!85!black,
+    mark=*,
+    line width=1.1pt,
+] coordinates {(1,58.0) (2,58.3) (4,59.4) (6,58.9) (8,58.9)};
+\addlegendentry{Ours}
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{Window-radius sensitivity scan on MeViS V2 valid\_u}. $r_w$ is the temporal radius around each candidate window center. Baseline (uniform sampling, fixed $B{=}5$) is independent of $r_w$; \method{} shows an inverted-U trend peaking at the default $r_w{=}4$ with $\pm0.7$ J\&F variation across the full sweep.}
+\label{fig:coast_window_radius_scan}
+\end{figure}
+
 \paragraph{Component-wise Stage1 Ablation.}
 Table~\ref{tab:coast_efficiency_tradeoff} rewrites the aligned MeViS ablation as a component matrix. The rows are ordered from the simplest Stage1 configuration to the full default setting, so the roles of WindowTop-$k$, clause-aware grouping, and score-aware sampling can be read step by step. The server-updated aligned-subset results are now fully backfilled.
 
@@ -465,6 +503,27 @@ $\checkmark$ & $\checkmark$ & $\checkmark$ & 59.4 & 80.61 & 1.00 & 5.00 \\
 \end{tabular}
 }
 \end{table}
+
+\paragraph{Effect of Different Stage1 Sampling Methods.}
+Table~\ref{tab:coast_sampling_compare} compares two Stage1 sampling strategies on MeViS V2 valid\_u ($n{=}869$): the full \method{} Stage1 pipeline (WindowTop-$k$ + clause grouping + score-aware sampling, with the default LongCLIP scorer), and three simple global-similarity baselines (CLIP, SigLIP, BLIP2, each taking the top-$5$ frames by cosine similarity). Stage2 is fixed to Sa2VA + SAM2 throughout. We report $\mathcal{J}\&\mathcal{F}$, mean GT coverage, and GPU hours (full Stage1+Stage2 pipeline). \method{} achieves the best quality-efficiency tradeoff ($\mathcal{J}\&\mathcal{F}{=}59.4$, GT coverage${=}80.6\%$, 2.74~GPU~h), while the global-similarity baselines run slightly faster ($2.5$--$2.7$~GPU~h) but suffer large GT-coverage drops ($60.7\%$--$61.0\%$), confirming that per-clause window-based selection is critical for preserving temporal evidence under a tight frame budget.
+
+\begin{table}[tb]
+\centering
+\caption{\textbf{Comparison of different Stage1 sampling methods on MeViS V2 valid\_u} ($n{=}869$). \method{} uses the full Stage1 pipeline (WindowTop-$k$ + clause grouping + score-aware sampling); CLIP / SigLIP / BLIP2 directly select the top-$5$ frames by global similarity. GPU hours measure the full Stage1+Stage2 cost.}
+\label{tab:coast_sampling_compare}
+\setlength{\tabcolsep}{10pt}
+\begin{tabular}{lccc}
+\toprule
+Method & $\mathcal{J}\&\mathcal{F}$ & mean GT coverage & GPU hours \\
+\midrule
+\method{} (ours) & 59.4 & 80.6 & 2.74 \\
+CLIP & 57.4 & 60.7 & 2.5 \\
+SigLIP & 56.9 & 60.7 & 2.5 \\
+BLIP2 & 56.4 & 61.0 & 2.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \subsection{Transferability Across Stage2 Backends}
 \label{sec:exp-wrapb}
 

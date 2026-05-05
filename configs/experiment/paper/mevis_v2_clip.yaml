@@ -1,0 +1,15 @@
+method: coast_paper61_7
+dataset: mevis
+split: valid_u
+backend: sa2va
+keys_file: keys/mevis_v2.txt
+method_overrides:
+  force_single_clause: true
+  use_mllm_chunker: false
+  window_select: frame_topk
+  top_k_windows: 5
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false
+  scoring_mode: clip

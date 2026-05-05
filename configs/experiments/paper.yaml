@@ -1,0 +1,568 @@
+# Paper experiment registry
+#
+# Every experiment from docs/paper/main_exp_0427v1_stu.tex is catalogued here.
+# Use `uv run coast experiments list` to view, `uv run coast experiments run <id>` to execute.
+#
+# Fields:
+#   id:       unique identifier (used as default run_id prefix)
+#   label:    human-readable description
+#   group:    experiment group (sota / scorer_swap / window_ablation / budget_scan / component_ablation / backend_swap)
+#   preset:   experiment preset path under configs/experiment/
+#   repo:     coast (runnable) | us-tsg (pending migration)
+#   status:   runnable | pending_migration | needs_baseline
+#   args:     CLI flags passed to `coast run` (stage, scoring_mode, sam2_parallel_workers, etc.)
+#   note:     additional context (paper table/figure reference, run_tag, key differences)
+
+experiments:
+  # =========================================================================
+  # Group: SOTA Main Results (tab:coast_sota_compare, tab:mevis_sota,
+  #        tab:ref_sota, tab:revos, tab:longrvos)
+  # =========================================================================
+  - id: mevis_v1_main
+    label: "MeViS V1 valid_u (n=793)"
+    group: sota
+    preset: paper/mevis_v1_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "tab:coast_sota_compare MeViS V1 column"
+
+  - id: mevis_v2_main
+    label: "MeViS V2 valid_u (n=869)"
+    group: sota
+    preset: paper/mevis_v2_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "tab:coast_sota_compare MeViS V2 column"
+
+  - id: davis17_main
+    label: "Ref-DAVIS17 val (n=244)"
+    group: sota
+    preset: paper/davis17_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "tab:ref_sota DAVIS17 column"
+
+  - id: ytvos_main
+    label: "Ref-YTVOS valid (n=834)"
+    group: sota
+    preset: paper/ytvos_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "tab:ref_sota Ref-YTVOS column; may need keys/ytvos.txt"
+
+  - id: revos_main
+    label: "ReVOS valid (n≈416)"
+    group: sota
+    preset: null
+    repo: coast
+    status: needs_baseline
+    args: {}
+    note: "tab:revos; need to verify dataset assets and create experiment preset"
+
+  - id: longrvos_main
+    label: "Long-RVOS valid (n=1326, 500-frame coverage)"
+    group: sota
+    preset: paper/longrvos_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "tab:longrvos; requires tsg_max_samples=125 for 500-frame coverage"
+
+  - id: sa2va_baseline_mevis_v1
+    label: "Sa2VA baseline MeViS V1 (uniform_prompt)"
+    group: sota
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "tab:coast_sota_compare Sa2VA baseline row; needs uniform_prompt mode in COAST"
+
+  - id: sa2va_baseline_mevis_v2
+    label: "Sa2VA baseline MeViS V2 (uniform_prompt)"
+    group: sota
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Same as above on V2 keyset"
+
+  - id: sa2va_baseline_longrvos
+    label: "Sa2VA baseline Long-RVOS (uniform_prompt, B=5, 500-frame)"
+    group: sota
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "J=56.98, F=57.31, J&F=57.15"
+
+  # =========================================================================
+  # Group: Scorer Swap (tab:coast_scorer_swap)
+  # =========================================================================
+  - id: scorer_longclip_mevis
+    label: "LongCLIP scorer on MeViS V1"
+    group: scorer_swap
+    preset: paper/mevis_v1_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=61.7; same run as mevis_v1_main"
+
+  - id: scorer_longclip_davis
+    label: "LongCLIP scorer on DAVIS17 val"
+    group: scorer_swap
+    preset: paper/davis17_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=80.1; same run as davis17_main"
+
+  - id: scorer_longclip_ytvos
+    label: "LongCLIP scorer on Ref-YTVOS"
+    group: scorer_swap
+    preset: paper/ytvos_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=73.1; same run as ytvos_main"
+
+  - id: scorer_mllm_mevis
+    label: "Generic MLLM scorer on MeViS V1"
+    group: scorer_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "J&F=61.3; run_tag=paper_final_mevis_valid_u_mllmBase_wtopk_score_mg2_multiimg"
+
+  - id: scorer_mllm_davis
+    label: "Generic MLLM scorer on DAVIS17 val"
+    group: scorer_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "J&F=81.1; run_tag=paper_final_davis17_val_mllmBase_wtopk_score_mg2_multiimg"
+
+  - id: scorer_sa2vaqa_mevis
+    label: "Sa2VA-QA scorer on MeViS V1"
+    group: scorer_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "J&F=60.8; run_tag=paper_final_mevis_valid_u_sa2va_wtopk_score_mg2"
+
+  - id: scorer_sa2vaqa_davis
+    label: "Sa2VA-QA scorer on DAVIS17 val"
+    group: scorer_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "J&F=78.7; run_tag=paper_final_davis17_val_sa2va_wtopk_score_mg2"
+
+  - id: scorer_clip_mevis_v2
+    label: "CLIP scorer on MeViS V2 (top-5 frames)"
+    group: scorer_swap
+    preset: paper/mevis_v2_clip
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: clip
+      sam2_parallel_workers: -1
+    note: "CLIP ViT-L/14 replaces entire Stage1; top-5 frames → Sa2VA+SAM2"
+
+  - id: scorer_siglip_mevis_v2
+    label: "SigLIP scorer on MeViS V2 (top-5 frames)"
+    group: scorer_swap
+    preset: paper/mevis_v2_siglip
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: siglip
+      sam2_parallel_workers: -1
+    note: "SigLIP SO400M replaces entire Stage1; top-5 frames → Sa2VA+SAM2"
+
+  - id: scorer_blip2_mevis_v2
+    label: "BLIP2 scorer on MeViS V2 (top-5 frames)"
+    group: scorer_swap
+    preset: paper/mevis_v2_blip2
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: blip2
+      sam2_parallel_workers: -1
+    note: "BLIP2 OPT-2.7B replaces entire Stage1; top-5 frames → Sa2VA+SAM2"
+
+  # =========================================================================
+  # Group: WindowTop-k vs FrameTop-k (tab:coast_ablate_window_select)
+  # =========================================================================
+  - id: window_frametopk
+    label: "FrameTop-k + score-aware (mg=2) on MeViS V1"
+    group: window_ablation
+    preset: paper/mevis_v1_frametopk
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=60.5; run_tag=paper_final_mevis_valid_u_qframe_window_frame_topk_score_mg2_v1"
+
+  - id: window_windowtopk
+    label: "WindowTop-k + score-aware (mg=2) on MeViS V1"
+    group: window_ablation
+    preset: paper/mevis_v1_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=61.7; same run as mevis_v1_main"
+
+  # =========================================================================
+  # Group: Budget Scan (fig:coast_budget_scan)
+  # =========================================================================
+  - id: budget_scan_coast
+    label: "Budget scan B=1,3,5,7,9 (COAST score-aware)"
+    group: budget_scan
+    preset: null
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "Use `coast sweep --sweep configs/sweeps/budget_scan.yaml --execute`"
+
+  - id: budget_scan_baseline
+    label: "Budget scan B=1,3,5,7,9 (Sa2VA baseline uniform_prompt)"
+    group: budget_scan
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Requires uniform_prompt mode; results: B=1→54.13, 3→54.98, 5→55.84, 7→56.50, 9→56.84"
+
+  # =========================================================================
+  # Group: Window Radius Scan (fig:coast_window_radius_scan)
+  # =========================================================================
+  - id: window_radius_rw1
+    label: "Window radius r_w=1 on MeViS V2 (B=5)"
+    group: window_radius_scan
+    preset: paper/mevis_v2_window_radius_1
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "fig:coast_window_radius_scan r_w=1 data point"
+
+  - id: window_radius_rw2
+    label: "Window radius r_w=2 on MeViS V2 (B=5)"
+    group: window_radius_scan
+    preset: paper/mevis_v2_window_radius_2
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "fig:coast_window_radius_scan r_w=2 data point"
+
+  - id: window_radius_rw4
+    label: "Window radius r_w=4 on MeViS V2 (B=5, default)"
+    group: window_radius_scan
+    preset: paper/mevis_v2_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "fig:coast_window_radius_scan r_w=4 data point; same run as mevis_v2_main"
+
+  - id: window_radius_rw6
+    label: "Window radius r_w=6 on MeViS V2 (B=5)"
+    group: window_radius_scan
+    preset: paper/mevis_v2_window_radius_6
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "fig:coast_window_radius_scan r_w=6 data point"
+
+  - id: window_radius_rw8
+    label: "Window radius r_w=8 on MeViS V2 (B=5)"
+    group: window_radius_scan
+    preset: paper/mevis_v2_window_radius_8
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "fig:coast_window_radius_scan r_w=8 data point"
+
+  # =========================================================================
+  # Group: Component Ablation (tab:coast_efficiency_tradeoff)
+  # =========================================================================
+  - id: ablate_all_off
+    label: "All-off baseline (FrameTop-k + uniform, no clause grouping)"
+    group: component_ablation
+    preset: paper/mevis_v2_ablation_all_off
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=57.4; report mean GT coverage + mean Stage2 calls + mean prompt frames"
+
+  - id: ablate_no_window
+    label: "w/o WindowTop-k (FrameTop-k + clause grouping + score-aware)"
+    group: component_ablation
+    preset: paper/mevis_v2_ablation_no_window
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=58.6"
+
+  - id: ablate_no_score
+    label: "w/o Score-aware sampling (WindowTop-k + clause grouping + uniform)"
+    group: component_ablation
+    preset: paper/mevis_v2_ablation_no_score
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=58.7"
+
+  - id: ablate_no_group
+    label: "w/o Clause grouping (WindowTop-k + score-aware, no MLLM chunker)"
+    group: component_ablation
+    preset: paper/mevis_v2_ablation_no_group
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=58.9; report mean GT coverage + mean Stage2 calls + mean prompt frames"
+
+  - id: ablate_full
+    label: "Full model (WindowTop-k + clause grouping + score-aware)"
+    group: component_ablation
+    preset: paper/mevis_v2_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "J&F=59.4; same run as mevis_v2_main"
+
+  # =========================================================================
+  # Group: Backend Transferability (tab:coast_backend_swap)
+  # =========================================================================
+  # --- Sa2VA backend (COAST-runnable) ---
+  - id: backend_sa2va_mevis
+    label: "Sa2VA backend on MeViS V1"
+    group: backend_swap
+    preset: paper/mevis_v1_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "Baseline J&F=57.1, COAST J&F=61.7, Delta=+4.6"
+
+  - id: backend_sa2va_ytvos
+    label: "Sa2VA backend on Ref-YTVOS"
+    group: backend_swap
+    preset: paper/ytvos_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "Baseline J&F=70.7, COAST J&F=73.1, Delta=+2.4"
+
+  - id: backend_sa2va_davis
+    label: "Sa2VA backend on DAVIS17 val"
+    group: backend_swap
+    preset: paper/davis17_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+    note: "Baseline J&F=75.9, COAST J&F=80.1, Delta=+4.2"
+
+  - id: backend_sa2va_longrvos
+    label: "Sa2VA backend on Long-RVOS"
+    group: backend_swap
+    preset: paper/longrvos_main
+    repo: coast
+    status: runnable
+    args:
+      stage: stage2
+      scoring_mode: qframe
+      sam2_parallel_workers: -1
+    note: "Baseline J&F=57.15, COAST J&F=63.8, Delta=+6.7"
+
+  # --- Qwen3VL-SAM2 backend (pending migration) ---
+  - id: backend_qwen3vl_mevis
+    label: "Qwen3VL-SAM2 backend on MeViS V1"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=22.0, COAST=24.4, Delta=+2.5"
+
+  - id: backend_qwen3vl_ytvos
+    label: "Qwen3VL-SAM2 backend on Ref-YTVOS"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=34.2, COAST=34.9, Delta=+0.7"
+
+  - id: backend_qwen3vl_davis
+    label: "Qwen3VL-SAM2 backend on DAVIS17 val"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=18.8, COAST=21.1, Delta=+2.3"
+
+  - id: backend_qwen3vl_longrvos
+    label: "Qwen3VL-SAM2 backend on Long-RVOS"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=33.39, COAST=35.04, Delta=+1.65"
+
+  # --- LISA-SAM2 backend (pending migration) ---
+  - id: backend_lisa_mevis
+    label: "LISA-SAM2 backend on MeViS V2"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=48.2, COAST=49.8, Delta=+1.7"
+
+  - id: backend_lisa_ytvos
+    label: "LISA-SAM2 backend on Ref-YTVOS"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=57.3, COAST=58.6, Delta=+1.3"
+
+  - id: backend_lisa_davis
+    label: "LISA-SAM2 backend on DAVIS17 val"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=67.1, COAST=69.0, Delta=+1.9"
+
+  # --- ReferDINO-Plus backend (pending migration) ---
+  - id: backend_referdino_mevis
+    label: "ReferDINO-Plus backend on MeViS subset"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=48.4, COAST=50.9, Delta=+2.5; n=287 subset"
+
+  - id: backend_referdino_ytvos
+    label: "ReferDINO-Plus backend on Ref-YTVOS"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=72.3, COAST=72.6, Delta=+0.3"
+
+  - id: backend_referdino_davis
+    label: "ReferDINO-Plus backend on DAVIS17 subset"
+    group: backend_swap
+    preset: null
+    repo: us-tsg
+    status: pending_migration
+    args: {}
+    note: "Baseline=78.1, COAST=79.1, Delta=+1.0; n=81 subset"
+
+# =========================================================================
+# Group definitions for CLI filtering
+# =========================================================================
+groups:
+  sota:
+    label: "SOTA Main Results"
+    description: "Main comparison tables (tab:coast_sota_compare, tab:mevis_sota, tab:ref_sota, tab:revos, tab:longrvos)"
+    table_ref: "tab:coast_sota_compare"
+  scorer_swap:
+    label: "Scorer Swap"
+    description: "Effect of different Stage1 scorers (tab:coast_scorer_swap)"
+    table_ref: "tab:coast_scorer_swap"
+  window_ablation:
+    label: "WindowTop-k vs FrameTop-k"
+    description: "Window-based vs frame-based proposal (tab:coast_ablate_window_select)"
+    table_ref: "tab:coast_ablate_window_select"
+  budget_scan:
+    label: "Budget Scan"
+    description: "Frame-budget sweep B=1,3,5,7,9 (fig:coast_budget_scan)"
+    table_ref: "fig:coast_budget_scan"
+  window_radius_scan:
+    label: "Window Radius Scan"
+    description: "Window radius sweep r_w=1,2,4,6,8 on MeViS V2 (fig:coast_window_radius_scan)"
+    table_ref: "fig:coast_window_radius_scan"
+  component_ablation:
+    label: "Component Ablation"
+    description: "Leave-one-out component ablation (tab:coast_efficiency_tradeoff)"
+    table_ref: "tab:coast_efficiency_tradeoff"
+  backend_swap:
+    label: "Backend Transferability"
+    description: "COAST with different Stage2 backends (tab:coast_backend_swap)"
+    table_ref: "tab:coast_backend_swap"

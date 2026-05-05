@@ -63,3 +63,19 @@ chat_univi:
     - tokenizer_config.json
   optional: true
   description: Chat-UniVi model assets.
+
+siglip_so400m:
+  path: ${model_root}/google/siglip-so400m-patch14-384
+  files:
+    - config.json
+    - model.safetensors
+  optional: true
+  description: SigLIP SO400M model for frame scoring.
+
+blip2_opt_2_7b:
+  path: ${model_root}/Salesforce/blip2-opt-2.7b
+  files:
+    - config.json
+    - model.safetensors
+  optional: true
+  description: BLIP2 OPT-2.7B model for frame scoring.

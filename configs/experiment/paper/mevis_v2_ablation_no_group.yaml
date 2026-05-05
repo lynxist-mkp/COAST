@@ -1,0 +1,13 @@
+# Component ablation: w/o Clause grouping (WindowTop-k + score-aware, no MLLM chunker / no multi-window group)
+method: coast_paper61_7
+dataset: mevis
+split: valid_u
+backend: sa2va
+keys_file: keys/mevis_v2.txt
+method_overrides:
+  multi_window_group: false
+  use_mllm_chunker: false
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

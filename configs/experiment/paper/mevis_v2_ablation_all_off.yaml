@@ -1,0 +1,16 @@
+# Component ablation: all-off baseline (FrameTop-k + uniform)
+method: coast_paper61_7
+dataset: mevis
+split: valid_u
+backend: sa2va
+keys_file: keys/mevis_v2.txt
+method_overrides:
+  window_select: frame_topk
+  clip_sampling: uniform
+  clip_sampling_min_gap: 0
+  multi_window_group: false
+  use_mllm_chunker: false
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

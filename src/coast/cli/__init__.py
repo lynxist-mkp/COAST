@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,7 +48,16 @@ from coast.reports import analyze_runs, write_summary
 from coast.scoring import FakeScorer, JsonScoreProvider
 from coast.scoring.qframe import QFrameScorer, resolve_longclip_checkpoint, resolve_longclip_root, validate_longclip_repo
 from coast.segmentation import StageTwoResult, normalize_masks_array, sample_artifact_dir_name
-from coast.tracking import RunState
+from coast.tracking import GPUTiming, RunState
+from coast.experiments import (
+    ExperimentSpec,
+    check_status,
+    export_summary,
+    export_table_sota,
+    load_manifest,
+    resolve_command,
+    run_experiment,
+)
 
 _STAGE2_REPAIR_WORKER_CONTEXT: dict[str, object] | None = None
 
@@ -68,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--backend", default=None, help="Backend preset name.")
     run.add_argument("--run-id", default=None, help="Run id. Defaults to a timestamp.")
     run.add_argument("--stage", choices=["init", "stage1", "stage2"], default=None, help="Execution stage.")
-    run.add_argument("--scoring-mode", choices=["fake", "from-json", "qframe"], default=None)
+    run.add_argument("--scoring-mode", choices=["fake", "from-json", "qframe", "clip", "siglip", "blip2"], default=None)
     run.add_argument("--scores-file", default=None, help="JSON scores file for --scoring-mode from-json.")
     run.add_argument("--max-samples", type=int, default=None, help="Deterministically limit selected samples.")
     run.add_argument("--ignore-missing-keys", action="store_true", help="Bypass the configured keys file for fixture/ad-hoc runs.")
@@ -105,6 +115,38 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--host", default="0.0.0.0", help="Bind address for the web server.")
     web.add_argument("--port", type=int, default=8123, help="Listen port for the web server.")
     web.add_argument("--reload", action="store_true")
+
+    exp = sub.add_parser("experiments", help="Manage paper experiment registry.")
+    exp_sub = exp.add_subparsers(dest="exp_action", required=True)
+
+    exp_list = exp_sub.add_parser("list", help="List experiments from the registry.")
+    exp_list.add_argument("--group", default=None, help="Filter by experiment group.")
+    exp_list.add_argument("--repo", default=None, choices=["coast", "us-tsg"], help="Filter by repo.")
+    exp_list.add_argument("--status", default=None, help="Filter by status (runnable, pending_migration, needs_baseline).")
+
+    exp_show = exp_sub.add_parser("show", help="Show the resolved command for an experiment.")
+    exp_show.add_argument("id", help="Experiment id.")
+
+    exp_run = exp_sub.add_parser("run", help="Run an experiment or group of experiments.")
+    exp_run.add_argument("id", nargs="?", default=None, help="Experiment id.")
+    exp_run.add_argument("--group", default=None, help="Run all experiments in a group.")
+    exp_run.add_argument("--all", action="store_true", dest="run_all", help="Run all runnable coast experiments.")
+    exp_run.add_argument("--repo", default=None, choices=["coast", "us-tsg"], help="Limit --all to a specific repo.")
+    exp_run.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    exp_run.add_argument("--max-samples", type=int, default=None, help="Limit samples per experiment (smoke testing).")
+    exp_run.add_argument("--stop-on-error", action="store_true", help="Stop on first failure.")
+
+    exp_status = exp_sub.add_parser("status", help="Show execution status of all experiments.")
+    exp_status.add_argument("--group", default=None, help="Filter by experiment group.")
+
+    exp_export = exp_sub.add_parser("export", help="Export experiment results as LaTeX tables.")
+    exp_export.add_argument("--group", default=None, help="Export a specific group.")
+    exp_export.add_argument("--format", default="summary", choices=["summary", "latex"], help="Output format.")
+    exp_export.add_argument("--out", default=None, help="Write output to file.")
+
+    # Extend sweep with --execute
+    sweep.add_argument("--execute", action="store_true", help="Actually run the sweep jobs sequentially.")
+    sweep.add_argument("--stop-on-error", action="store_true", help="Stop sweep execution on first failure.")
 
     return parser
 
@@ -467,6 +509,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             if cfg.runtime.eval_metrics
             else {}
         )
+        gpu_timing = GPUTiming()
         if args.no_cache:
             cache_stats = CacheStats(enabled=False)
             _append_run_log(run_log, "stage_start", stage=stage, sample_count=len(execution_samples), cache_enabled=False)
@@ -505,7 +548,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                 scores_file=scores_file,
                 chunker_runner=chunker_runner,
                 run_log=run_log,
+                gpu_timing=gpu_timing,
             )
+        state.gpu_timing = gpu_timing
         state.save()
         metrics_summary = summarize_metric_values(state.metrics)
         summary = {
@@ -526,6 +571,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             **selection_stats,
         }
         summary.update(cache_stats.to_summary())
+        summary.update(gpu_timing.to_dict())
         for metric_name in ("J", "F", "J&F"):
             if metric_name in metrics_summary:
                 summary[metric_name] = metrics_summary[metric_name]
@@ -880,6 +926,7 @@ def _run_stage2_samples_cached(
     scores_file: str | None,
     chunker_runner,
     run_log: Path,
+    gpu_timing: GPUTiming | None = None,
 ) -> tuple[int, int, int, int, int]:
     stage1_completed = 0
     stage1_failed = 0
@@ -975,6 +1022,7 @@ def _run_stage2_samples_cached(
 
         # Pass 2: batch-score pending samples. QFrameScorer supports true
         # multi-sample batching; other scorers fall back to one-at-a-time.
+        _scoring_start = time.perf_counter()
         if pending_scoring:
             scorer = get_scorer()
             use_batch = scoring_mode == "qframe" and hasattr(scorer, "score_samples_batch")
@@ -1125,6 +1173,10 @@ def _run_stage2_samples_cached(
 
         _release_qframe_runtime()
         release_mllm_chunker_runtime()
+        if scorer is not None and hasattr(scorer, "release"):
+            scorer.release()
+            scorer = None
+        _scoring_elapsed = time.perf_counter() - _scoring_start
 
         if result_only_samples:
             repaired_count, missing_gt_count, _repair_failed_count = _parallel_repair_result_only_samples(
@@ -1188,6 +1240,7 @@ def _run_stage2_samples_cached(
                 stage1_failed += 1
                 stage2_failed += 1
 
+        _sa2va_start = time.perf_counter()
         clipped_contexts: list[dict[str, object]] = []
         sa2va_pending: list[dict[str, object]] = []
         _sa2va_parallel = cfg.runtime.sa2va_parallel_workers != 0
@@ -1346,8 +1399,10 @@ def _run_stage2_samples_cached(
                     )
                     stage2_failed += 1
         _release_sa2va_runtime()
+        _sa2va_elapsed = time.perf_counter() - _sa2va_start
 
         # Phase 4: SAM2 full-video propagation.
+        _sam2_start = time.perf_counter()
         # Two modes: sequential (sam2_parallel_workers=0, default) and
         # parallel (sam2_parallel_workers>0 or -1 for auto) via multi-process.
         full_contexts: list[dict[str, object]] = []
@@ -1578,6 +1633,12 @@ def _run_stage2_samples_cached(
                     error_msg = str(outcome.get("error", "sam2 worker failed"))
                     state.record_skip(key, f"stage2_failed:sam2_worker:{error_msg}")
                     stage2_failed += 1
+
+        _sam2_elapsed = time.perf_counter() - _sam2_start
+        if gpu_timing is not None:
+            gpu_timing.scoring_s = _scoring_elapsed
+            gpu_timing.sa2va_s = _sa2va_elapsed
+            gpu_timing.sam2_s = _sam2_elapsed
 
         if cfg.runtime.eval_metrics:
             for context in full_contexts:
@@ -1949,12 +2010,16 @@ def _sam2_worker_count(job_count: int) -> int:
         # Conservative: SAM2 model (~6GB) + ~2GB per video for frames/activations
         per_worker_bytes = SAM2_MODEL_BYTES + 2 * 1024**3
         available = int(free_bytes * 0.8)
-        workers_per_gpu = max(1, available // per_worker_bytes)
-        # Scale across GPUs, cap at 1 worker per GPU
-        max_by_memory = min(workers_per_gpu * _num_gpus, _num_gpus)
+        # Allow multiple workers per GPU when memory permits.
+        # Each worker loads its own SAM2 model, but GPU memory sharing via
+        # CUDA MPS allows packing several workers onto one GPU.
+        workers_by_memory = max(1, available // per_worker_bytes)
+        # Cap per GPU to avoid oversubscription: max 4 workers per GPU
+        max_per_gpu = 4
+        max_by_memory = min(workers_by_memory, max_per_gpu * _num_gpus)
     except Exception:
         max_by_memory = 2
-    return max(1, min(job_count, max_by_memory, os.cpu_count() or 4))
+    return max(1, min(job_count, max_by_memory, os.cpu_count() or 8))
 
 
 _SA2VA_WORKER_CONTEXT: dict[str, object] | None = None
@@ -2251,7 +2316,136 @@ def _build_scorer(scoring_mode: str, scores_file: str | None, cfg=None) -> objec
         except RuntimeError as exc:
             raise ConfigError(str(exc)) from exc
         return scorer
+    if scoring_mode == "clip":
+        if cfg is None:
+            raise ConfigError("clip scoring requires a resolved config")
+        clip_spec = cfg.models.get("clip_vit_large_patch14")
+        if clip_spec is None:
+            raise ConfigError("clip_vit_large_patch14 model not registered in modelscope.yaml")
+        from coast.scoring.clip import CLIPScorer
+        return CLIPScorer(model_path=clip_spec.path)
+    if scoring_mode == "siglip":
+        if cfg is None:
+            raise ConfigError("siglip scoring requires a resolved config")
+        siglip_spec = cfg.models.get("siglip_so400m")
+        if siglip_spec is None:
+            raise ConfigError("siglip_so400m model not registered in modelscope.yaml")
+        from coast.scoring.siglip import SigLIPScorer
+        return SigLIPScorer(model_path=siglip_spec.path)
+    if scoring_mode == "blip2":
+        if cfg is None:
+            raise ConfigError("blip2 scoring requires a resolved config")
+        blip2_spec = cfg.models.get("blip2_opt_2_7b")
+        if blip2_spec is None:
+            raise ConfigError("blip2_opt_2_7b model not registered in modelscope.yaml")
+        from coast.scoring.blip2 import BLIP2Scorer
+        return BLIP2Scorer(model_path=blip2_spec.path)
     raise ConfigError(f"Unsupported scoring mode: {scoring_mode}")
+
+
+def cmd_experiments(args: argparse.Namespace) -> int:
+    manifest = load_manifest()
+
+    if args.exp_action == "list":
+        experiments = list(manifest.experiments.values())
+        if args.group:
+            experiments = [e for e in experiments if e.group == args.group]
+        if args.repo:
+            experiments = [e for e in experiments if e.repo == args.repo]
+        if args.status:
+            experiments = [e for e in experiments if e.status == args.status]
+
+        print(f"{'ID':<40} {'Group':<20} {'Repo':<8} {'Status':<22} {'Label'}")
+        print("-" * 120)
+        for spec in sorted(experiments, key=lambda e: (e.group, e.id)):
+            state = check_status(spec)
+            run_status = state["status"] if spec.repo == "coast" else spec.status
+            print(f"{spec.id:<40} {spec.group:<20} {spec.repo:<8} {run_status:<22} {spec.label}")
+        print(f"\n{len(experiments)} experiment(s)")
+        return 0
+
+    if args.exp_action == "show":
+        spec = manifest.get(args.id)
+        if spec is None:
+            print(f"Unknown experiment: {args.id}")
+            return 1
+        cmd = resolve_command(spec)
+        print(f"# {spec.label}")
+        print(f"# Group: {spec.group}  Repo: {spec.repo}  Status: {spec.status}")
+        if spec.note:
+            print(f"# Note: {spec.note}")
+        print(" \\\n  ".join(cmd))
+        return 0
+
+    if args.exp_action == "run":
+        if args.id:
+            spec = manifest.get(args.id)
+            if spec is None:
+                print(f"Unknown experiment: {args.id}")
+                return 1
+            return run_experiment(spec, dry_run=args.dry_run, max_samples=args.max_samples)
+
+        experiments = list(manifest.experiments.values())
+        if args.group:
+            experiments = [e for e in experiments if e.group == args.group]
+        elif args.run_all:
+            if args.repo:
+                experiments = [e for e in experiments if e.repo == args.repo]
+            else:
+                experiments = [e for e in experiments if e.repo == "coast"]
+        else:
+            print("Specify an experiment id, --group, or --all.")
+            return 1
+
+        experiments = [e for e in experiments if e.repo == "coast" and e.status == "runnable"]
+        if not experiments:
+            print("No runnable experiments found.")
+            return 0
+
+        print(f"Running {len(experiments)} experiment(s)...")
+        failures: list[str] = []
+        for spec in sorted(experiments, key=lambda e: (e.group, e.id)):
+            print(f"\n--- {spec.id}: {spec.label} ---")
+            rc = run_experiment(spec, dry_run=args.dry_run, max_samples=args.max_samples)
+            if rc != 0:
+                failures.append(spec.id)
+                if args.stop_on_error:
+                    print(f"Stopping after failure: {spec.id}")
+                    break
+
+        if failures:
+            print(f"\n{len(failures)} failure(s): {', '.join(failures)}")
+            return 1
+        print(f"\nAll {len(experiments)} experiment(s) completed.")
+        return 0
+
+    if args.exp_action == "status":
+        experiments = list(manifest.experiments.values())
+        if args.group:
+            experiments = [e for e in experiments if e.group == args.group]
+        print(export_summary(experiments))
+        return 0
+
+    if args.exp_action == "export":
+        experiments = list(manifest.experiments.values())
+        if args.group:
+            experiments = [e for e in experiments if e.group == args.group]
+
+        if args.format == "summary":
+            output = export_summary(experiments)
+        elif args.format == "latex":
+            output = export_table_sota(experiments)
+        else:
+            output = export_summary(experiments)
+
+        if args.out:
+            Path(args.out).write_text(output + "\n")
+            print(f"Wrote {args.out}")
+        else:
+            print(output)
+        return 0
+
+    return 1
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
@@ -2260,7 +2454,53 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     path = Path(args.sweep)
     payload = yaml.safe_load(path.read_text()) or {}
     jobs = payload.get("jobs", [])
-    print(json.dumps({"sweep": str(path), "jobs": jobs, "dry_run": bool(args.dry_run)}, indent=2, ensure_ascii=False))
+
+    if not args.execute or args.dry_run:
+        print(json.dumps({"sweep": str(path), "jobs": jobs, "dry_run": bool(args.dry_run)}, indent=2, ensure_ascii=False))
+        return 0
+
+    # --execute mode: run each job sequentially via coast run
+    import subprocess as sp
+
+    print(f"Sweep: {path} ({len(jobs)} job(s))")
+    failures: list[int] = []
+    for i, job in enumerate(jobs, start=1):
+        experiment = job.get("experiment")
+        label = job.get("label", f"job_{i}")
+        overrides = job.get("overrides") or {}
+
+        cmd: list[str] = ["uv", "run", "coast", "run", "--experiment", experiment]
+        cmd.extend(["--stage", "stage2", "--scoring-mode", "qframe"])
+        cmd.extend(["--sam2-parallel-workers", "-1"])
+
+        # Pass method overrides via a temporary approach: write experiment YAML with
+        # method_overrides, or extend CLI to accept --method-override.
+        # For now, print a note that manual override YAMLs should be used.
+        if overrides:
+            print(f"  [{i}/{len(jobs)}] {label}: {experiment}")
+            print(f"    WARNING: overrides {overrides} require experiment preset YAMLs with method_overrides.")
+            print(f"    Please use the corresponding experiment preset instead of raw overrides.")
+            print(f"    Skipping job.")
+            failures.append(i)
+            if args.stop_on_error:
+                break
+            continue
+
+        run_id = f"sweep_{path.stem}_{i}"
+        cmd.extend(["--run-id", run_id])
+        print(f"  [{i}/{len(jobs)}] {label}: {' '.join(cmd)}")
+        rc = sp.run(cmd, check=False).returncode
+        if rc != 0:
+            print(f"    FAILED (exit {rc})")
+            failures.append(i)
+            if args.stop_on_error:
+                print(f"    Stopping after failure.")
+                break
+
+    if failures:
+        print(f"\n{len(failures)} job(s) failed: {failures}")
+        return 1
+    print(f"\nAll {len(jobs)} job(s) succeeded.")
     return 0
 
 
@@ -2388,6 +2628,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_validate_keys(args)
         if args.command == "web":
             return cmd_web(args)
+        if args.command == "experiments":
+            return cmd_experiments(args)
     except ConfigError as exc:
         print(f"coast: {exc}", file=sys.stderr)
         return 2

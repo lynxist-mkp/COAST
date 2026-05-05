@@ -1,0 +1,13 @@
+# Component-wise ablation on aligned MeViS subset n=869 (tab:coast_efficiency_tradeoff)
+# Rows ordered from fewer enabled Stage1 components to more
+jobs:
+  - experiment: paper/mevis_v2_ablation_all_off
+    label: "all-off (FrameTop-k + uniform)"
+  - experiment: paper/mevis_v2_ablation_no_window
+    label: "w/o WindowTop-k"
+  - experiment: paper/mevis_v2_ablation_no_score
+    label: "w/o Score-aware sampling"
+  - experiment: paper/mevis_v2_ablation_no_group
+    label: "w/o Clause grouping"
+  - experiment: paper/mevis_v2_main
+    label: "Full model"

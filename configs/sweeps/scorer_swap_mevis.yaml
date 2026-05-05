@@ -1,0 +1,11 @@
+# Scorer swap on MeViS V1 (tab:coast_scorer_swap)
+# LongCLIP result = mevis_v1_main (qframe scorer)
+# Generic MLLM and Sa2VA-QA scorers are NOT yet migrated to COAST
+# When migrated, add corresponding experiment presets here
+jobs:
+  - experiment: paper/mevis_v1_main
+    label: "LongCLIP scorer"
+  # - experiment: paper/mevis_v1_mllm_scorer
+  #   label: "Generic MLLM scorer (pending)"
+  # - experiment: paper/mevis_v1_sa2va_qa_scorer
+  #   label: "Sa2VA-QA scorer (pending)"

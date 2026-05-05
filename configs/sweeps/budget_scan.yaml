@@ -1,0 +1,23 @@
+# Budget scan on MeViS V2 valid_u (fig:coast_budget_scan)
+# Runs coast_paper61_7 with B = 1, 3, 5, 7, 9 prompt frames
+jobs:
+  - experiment: paper/mevis_v2_main
+    overrides:
+      method.clip_frame_count: 1
+    label: "COAST B=1"
+  - experiment: paper/mevis_v2_main
+    overrides:
+      method.clip_frame_count: 3
+    label: "COAST B=3"
+  - experiment: paper/mevis_v2_main
+    overrides:
+      method.clip_frame_count: 5
+    label: "COAST B=5"
+  - experiment: paper/mevis_v2_main
+    overrides:
+      method.clip_frame_count: 7
+    label: "COAST B=7"
+  - experiment: paper/mevis_v2_main
+    overrides:
+      method.clip_frame_count: 9
+    label: "COAST B=9"
