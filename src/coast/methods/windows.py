@@ -26,7 +26,7 @@ def _aggregate_window_scores(scores: Sequence[float], radius: int, agg: str, ker
             weights = [max(radius + 1 - abs(idx - center), 1) for idx in range(start, end + 1)]
             result.append(sum(value * weight for value, weight in zip(vals, weights)) / sum(weights))
         else:
-            result.append(sum(vals) / max(1, radius * 2 + 1))
+            result.append(sum(vals) / len(vals))
     return result
 
 

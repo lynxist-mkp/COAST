@@ -19,6 +19,7 @@ class Segmenter(Protocol):
 class StageTwoResult:
     sample_key: str
     backend: str
+    backend_runtime_mode: str
     stage1_artifact: str
     clip_indices: list[int]
     clip_mask_path: str
@@ -30,6 +31,7 @@ class StageTwoResult:
         return {
             "sample_key": self.sample_key,
             "backend": self.backend,
+            "backend_runtime_mode": self.backend_runtime_mode,
             "stage1_artifact": self.stage1_artifact,
             "clip_indices": self.clip_indices,
             "clip_mask_path": self.clip_mask_path,
@@ -43,6 +45,7 @@ class StageTwoResult:
         return cls(
             sample_key=str(payload["sample_key"]),
             backend=str(payload["backend"]),
+            backend_runtime_mode=str(payload.get("backend_runtime_mode") or ""),
             stage1_artifact=str(payload["stage1_artifact"]),
             clip_indices=[int(item) for item in payload.get("clip_indices", [])],
             clip_mask_path=str(payload["clip_mask_path"]),

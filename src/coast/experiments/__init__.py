@@ -147,6 +147,8 @@ def resolve_command(spec: ExperimentSpec) -> list[str]:
         cmd.extend(["--sam2-parallel-workers", str(args["sam2_parallel_workers"])])
     if args.get("sa2va_parallel_workers") is not None:
         cmd.extend(["--sa2va-parallel-workers", str(args["sa2va_parallel_workers"])])
+    if args.get("stage2_parallel_workers") is not None:
+        cmd.extend(["--stage2-parallel-workers", str(args["stage2_parallel_workers"])])
 
     # Default run_id so repeated calls are idempotent
     cmd.extend(["--run-id", f"paper_{spec.id}"])

@@ -200,6 +200,11 @@ def collect_samples(
             if not sentence:
                 continue
             anno_ids = entry.get("anno_id")
+            if anno_ids is None:
+                if "obj_id" in entry:
+                    anno_ids = entry["obj_id"]
+                else:
+                    anno_ids = [str(exp_id)]
             samples.append(
                 SampleEntry(
                     dataset=dataset_name,

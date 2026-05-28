@@ -69,6 +69,7 @@ class MethodConfig:
     mllm_chunker_generation_kwargs: dict[str, Any] = field(default_factory=default_mllm_chunker_generation_kwargs)
     mllm_chunker_attn_impl: str | None = None
     resize_long_edge: int | None = None
+    baseline_mode: str | None = None  # None=normal two-stage, "uniform_prompt"=pure Sa2VA baseline
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,22 @@ class BackendConfig:
     name: str = "sa2va"
     stage2: str = "sa2va"
     model_path: str = "${model_root}/ByteDance/Sa2VA-Qwen3-VL-4B"
+    repo_root: str = ""
+    python: str = ""
+    predictor_script: str = ""
+    device: str = "cuda"
+    cuda_visible_devices: str | None = None
+    hf_offline: bool = True
+    vision_pretrained: str = ""
+    vision_tower: str = ""
+    precision: str = "bf16"
+    load_in_8bit: bool = False
+    load_in_4bit: bool = False
+    worker_enabled: bool = False
+    worker_max_requests: int = 128
+    config_path: str = ""
+    checkpoint: str = ""
+    enable_amp: bool = False
     sam2: Sam2Config = field(default_factory=Sam2Config)
 
 
@@ -104,6 +121,7 @@ class RuntimeConfig:
     scoring_batch_size: int = 0
     scoring_mem_safety_factor: float = 0.8
     sam2_parallel_workers: int = 0
+    stage2_parallel_workers: int = 0
     sa2va_parallel_workers: int = 0
     mllm_chunker_batch_size: int = 0
     mllm_chunker_mem_safety_factor: float = 0.8
@@ -283,6 +301,7 @@ def load_resolved_config(
             "scoring_batch_size": 0,
             "scoring_mem_safety_factor": 0.8,
             "sam2_parallel_workers": 0,
+            "stage2_parallel_workers": 0,
         },
         exp_payload.get("runtime") or {},
     )
@@ -295,6 +314,22 @@ def load_resolved_config(
             name=backend_payload.get("name", backend),
             stage2=backend_payload.get("stage2", backend_payload.get("name", backend)),
             model_path=backend_payload.get("model_path", ""),
+            repo_root=backend_payload.get("repo_root", ""),
+            python=backend_payload.get("python", ""),
+            predictor_script=backend_payload.get("predictor_script", ""),
+            device=backend_payload.get("device", "cuda"),
+            cuda_visible_devices=backend_payload.get("cuda_visible_devices"),
+            hf_offline=bool(backend_payload.get("hf_offline", True)),
+            vision_pretrained=backend_payload.get("vision_pretrained", ""),
+            vision_tower=backend_payload.get("vision_tower", ""),
+            precision=backend_payload.get("precision", "bf16"),
+            load_in_8bit=bool(backend_payload.get("load_in_8bit", False)),
+            load_in_4bit=bool(backend_payload.get("load_in_4bit", False)),
+            worker_enabled=bool(backend_payload.get("worker_enabled", False)),
+            worker_max_requests=int(backend_payload.get("worker_max_requests", 128) or 128),
+            config_path=backend_payload.get("config_path", ""),
+            checkpoint=backend_payload.get("checkpoint", ""),
+            enable_amp=bool(backend_payload.get("enable_amp", False)),
             sam2=Sam2Config(**(backend_payload.get("sam2") or {})),
         ),
         runtime=RuntimeConfig(**runtime_payload),

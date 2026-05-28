@@ -20,6 +20,9 @@ def resolve_mask_path(dataset_root: Path, dataset: str, split: str) -> Path | No
     ):
         if candidate.is_file():
             return candidate
+    png_dir = dataset_root / "video_datas" / dataset / split / "Annotations"
+    if png_dir.is_dir():
+        return png_dir
     return None
 
 
@@ -36,7 +39,11 @@ def load_gt_resources(datasets: Sequence[str], dataset_root: Path, split: str) -
     resources: dict[str, dict[str, Any]] = {}
     for dataset in datasets:
         mask_path = resolve_mask_path(dataset_root, dataset, split)
-        if mask_path is not None:
+        if mask_path is None:
+            continue
+        if mask_path.is_dir():
+            resources[dataset] = {"annotations": mask_path}
+        else:
             resources[dataset] = {"mask_dict": load_mask_dict(mask_path)}
     return resources
 
@@ -76,9 +83,61 @@ def decode_rle(rle: dict[str, Any]) -> np.ndarray:
     return mask_utils.decode(payload).astype(np.uint8)
 
 
+def _build_gt_from_png(sample: SampleEntry, ann_root: Path) -> np.ndarray | None:
+    from PIL import Image
+
+    frame_to_idx = {name: i for i, name in enumerate(sample.frame_names)}
+    height: int | None = None
+    width: int | None = None
+
+    # Collect per-anno_id masks indexed by frame index
+    anno_masks: list[dict[int, np.ndarray]] = []
+    for anno_id in sample.anno_ids:
+        mask_dir = ann_root / sample.video / str(anno_id)
+        if not mask_dir.is_dir():
+            return None
+        masks: dict[int, np.ndarray] = {}
+        for png_path in sorted(mask_dir.glob("*.png")):
+            frame_name = png_path.stem
+            frame_idx = frame_to_idx.get(frame_name)
+            if frame_idx is None:
+                continue
+            img = Image.open(png_path)
+            arr = np.array(img)
+            if arr.ndim == 2:
+                arr_bin = (arr > 128).astype(np.uint8)
+            elif arr.ndim == 3:
+                arr_bin = (arr[:, :, 0] > 128).astype(np.uint8)
+            else:
+                continue
+            masks[frame_idx] = arr_bin
+            if height is None:
+                height, width = arr_bin.shape
+        if masks:
+            anno_masks.append(masks)
+
+    if height is None or width is None or not anno_masks:
+        return None
+
+    gt = np.zeros((len(sample.frame_names), height, width), dtype=np.uint8)
+    for frame_idx in range(len(sample.frame_names)):
+        for masks in anno_masks:
+            mask = masks.get(frame_idx)
+            if mask is not None:
+                gt[frame_idx] |= mask
+    return gt
+
+
 def build_ground_truth(sample: SampleEntry, gt_resource: dict[str, Any] | None) -> np.ndarray | None:
     if not gt_resource or not sample.anno_ids:
         return None
+
+    # PNG annotation path
+    ann_root = gt_resource.get("annotations")
+    if isinstance(ann_root, Path) and ann_root.is_dir():
+        return _build_gt_from_png(sample, ann_root)
+
+    # RLE mask_dict path
     mask_dict = gt_resource.get("mask_dict")
     if mask_dict is None:
         return None
