@@ -1,0 +1,10 @@
+# MeViS vis subset FrameTop-k (aligned with US-TSG default)
+method: coast_frametopk
+dataset: mevis
+split: valid_u
+backend: sa2va
+keys_file: keys/vis_mevis.txt
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

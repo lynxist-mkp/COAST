@@ -1,11 +1,10 @@
 # Component ablation: w/o WindowTop-k (FrameTop-k + clause grouping + score-aware)
-method: coast_paper61_7
+# Uses coast_frametopk as base (FrameTop-k + uniform sampling, aligned with US-TSG)
+method: coast_frametopk
 dataset: mevis
 split: valid_u
 backend: sa2va
 keys_file: keys/mevis_v2.txt
-method_overrides:
-  window_select: frame_topk
 runtime:
   eval_metrics: true
   resume: true

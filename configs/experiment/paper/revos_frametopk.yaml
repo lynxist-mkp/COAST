@@ -1,0 +1,9 @@
+# ReVOS FrameTop-k (aligned with US-TSG default)
+method: coast_frametopk
+dataset: revos
+split: valid
+backend: sa2va
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

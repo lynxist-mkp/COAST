@@ -1,6 +1,14 @@
 name: referdino
 stage2: referdino
 model_path: ${model_root}/ReferDINO
+repo_root: ${model_root}/../ReferDINO
+python: ${model_root}/../ReferDINO/.venv/bin/python
+predictor_script: ${model_root}/../ReferDINO/tools/predict_clip.py
+device: cuda
+hf_offline: true
+config_path: ""
+checkpoint: ""
+enable_amp: false
 sam2:
   enabled: true
   config: src/third_parts/sam2/sam2_configs/sam2_hiera_l.yaml

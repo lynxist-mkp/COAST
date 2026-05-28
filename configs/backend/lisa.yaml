@@ -1,6 +1,18 @@
 name: lisa
 stage2: lisa
 model_path: ${model_root}/xinlai/LISA-7B-v1
+repo_root: ${model_root}/../LISA
+python: ${model_root}/../LISA/.venv/bin/python
+predictor_script: ${model_root}/../LISA/tools/predict_clip_worker.py
+device: cuda
+hf_offline: true
+vision_pretrained: ${model_root}/facebook/sam_vit_h_4b8939.pth
+vision_tower: ${model_root}/openai/clip-vit-large-patch14
+precision: bf16
+load_in_8bit: false
+load_in_4bit: false
+worker_enabled: true
+worker_max_requests: 128
 sam2:
   enabled: true
   config: src/third_parts/sam2/sam2_configs/sam2_hiera_l.yaml

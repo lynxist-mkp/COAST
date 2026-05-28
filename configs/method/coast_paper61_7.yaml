@@ -15,7 +15,7 @@ top_k_windows: 8
 window_radius: 4
 window_agg_radius: 4
 window_agg: mean
-window_kernel: uniform
+window_kernel: triangular
 window_nms_radius: 4
 multi_window_group: true
 max_windows_per_clause: 3

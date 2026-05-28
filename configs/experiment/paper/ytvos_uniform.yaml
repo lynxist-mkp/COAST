@@ -1,0 +1,9 @@
+# YouTube-VOS Sa2VA baseline (uniform_prompt) — no two-stage pipeline
+method: sa2va_baseline_uniform
+dataset: youtubevos
+split: valid
+backend: sa2va
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

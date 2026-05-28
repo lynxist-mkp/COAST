@@ -1,0 +1,9 @@
+method: coast_paper61_7
+dataset: long_rvos
+split: valid
+backend: referdino
+runtime:
+  scoring_mode: qframe
+  eval_metrics: true
+  resume: true
+  export_visualization: false

@@ -1,11 +1,9 @@
-# FrameTop-k + score-aware (mg=2) — w/o WindowTop-k
-method: coast_paper61_7
+# FrameTop-k + uniform + single-window (aligned with US-TSG default)
+method: coast_frametopk
 dataset: mevis
 split: valid_u
 backend: sa2va
 keys_file: keys/mevis_v1.txt
-method_overrides:
-  window_select: frame_topk
 runtime:
   eval_metrics: true
   resume: true

@@ -1,0 +1,9 @@
+# ReferDINO baseline Long-RVOS (uniform_prompt, B=5)
+method: sa2va_baseline_uniform
+dataset: long_rvos
+split: valid
+backend: referdino
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

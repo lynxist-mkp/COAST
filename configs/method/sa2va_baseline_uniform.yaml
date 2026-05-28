@@ -1,0 +1,14 @@
+name: sa2va_baseline_uniform
+baseline_mode: uniform_prompt
+force_single_clause: true
+frame_scorer: qframe
+tsg_stride: 4
+tsg_max_samples: 60
+clip_frame_count: 5
+resize_long_edge: 960
+# Placeholder fields (unused in baseline mode, required for config validation)
+window_select: frame_topk
+window_radius: 4
+clip_sampling: uniform
+multi_window_group: false
+use_mllm_chunker: false

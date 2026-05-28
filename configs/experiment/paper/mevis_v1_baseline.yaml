@@ -1,0 +1,10 @@
+# Sa2VA baseline MeViS V1 (uniform_prompt) — no two-stage pipeline
+method: sa2va_baseline_uniform
+dataset: mevis
+split: valid_u
+backend: sa2va
+keys_file: keys/mevis_v1.txt
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

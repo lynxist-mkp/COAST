@@ -1,0 +1,9 @@
+# ReVOS mainline (ours): coast_paper61_7 with full pipeline
+method: coast_paper61_7
+dataset: revos
+split: valid
+backend: sa2va
+runtime:
+  eval_metrics: true
+  resume: true
+  export_visualization: false

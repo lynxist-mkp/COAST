@@ -1,0 +1,10 @@
+method: coast_paper61_7
+dataset: mevis
+split: valid_u
+backend: referdino
+keys_file: keys/mevis_v1.txt
+runtime:
+  scoring_mode: qframe
+  eval_metrics: true
+  resume: true
+  export_visualization: false
