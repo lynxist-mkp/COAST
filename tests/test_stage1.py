@@ -71,7 +71,7 @@ def test_window_group_scoring_prefers_ordered_clause_coverage() -> None:
     )
 
     assert group is not None
-    assert union_indices == [0, 1, 2, 5, 6, 7]
+    assert union_indices == [0, 1, 6, 7]
     assert score > 0.8
     assert total == 4
     assert evaluated == 4

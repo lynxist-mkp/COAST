@@ -516,10 +516,11 @@ Table~\ref{tab:coast_sampling_compare} compares two Stage1 sampling strategies o
 \toprule
 Method & $\mathcal{J}\&\mathcal{F}$ & mean GT coverage & GPU hours \\
 \midrule
-\method{} (ours) & 59.4 & 80.6 & 2.74 \\
-CLIP & 57.4 & 60.7 & 2.5 \\
-SigLIP & 56.9 & 60.7 & 2.5 \\
-BLIP2 & 56.4 & 61.0 & 2.7 \\
+\method{} (ours) & 59.4 & 80.6 & 0.32 \\
+CLIP & 57.4 & 60.7 & 0.11 \\
+SigLIP & 56.9 & 60.7 & 0.11 \\
+BLIP2 & 56.4 & 61.0 & 0.17 \\
+Uniform & 55.8 & 10.35 & 0.00 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -574,13 +575,32 @@ The lower cat example in Fig.~\ref{fig:coast_qualitative} shows the same structu
 
 \begin{figure}[tb]
 \centering
-\includegraphics[width=\linewidth]{qualitativeResult01_v0.0.1.png}\\[0.5em]
-\includegraphics[width=\linewidth]{qualitativeResult02_v0.0.1.png}
+\includegraphics[width=\linewidth]{qualitativeResult01.png}\\[0.5em]
+\includegraphics[width=\linewidth]{qualitativeResult02.png}\\[0.5em]
+\includegraphics[width=\linewidth]{qualitativeResult03.png}\\[0.5em]
+\includegraphics[width=\linewidth]{qualitativeResult04.png}
 \caption{\textbf{Qualitative comparison on two multi-clause RefVOS queries.} \textbf{Top:} ``\textit{sheep eating food from bowl then eating food from human hand}.'' \textbf{Bottom:} ``\textit{the cat that moved forward and was bitten on the ear by another cat}.'' In both examples, uniform sampling spreads the budget across the clip but does not reliably cover all decisive moments, while global-similarity ranking over-concentrates the prompt budget on one local peak. \method{} distributes the limited prompt-frame budget across temporally ordered local windows and preserves the key sub-events in both cases.}
 \label{fig:coast_qualitative}
 \end{figure}
 
 The advantage of \method{} is visible in both examples because its Stage1 components work together. The salience-map module provides a unified temporal representation, window-based temporal proposal generation groups local evidence into stable candidate regions, and clause-aware ordered coverage selection preserves the temporal order of the sub-events. As a result, the final prompt frames cover both decisive regions in each clip, and the masks remain stable across the full action sequence. Taken together, the two cases support the same conclusion as the quantitative evidence: what determines success is not one scorer in isolation, but whether a limited budget can preserve both relevance and temporal coverage at the same time.
+
+\subsection{Failure Cases and Limitations}
+\label{sec:exp-failure}
+
+Fig.~\ref{fig:coast_badcases} shows two representative bad cases that clarify the practical boundary of the current pipeline. In the top example, \method{} still allocates prompt frames to the correct temporal region, so the Stage1 selection itself is not the primary failure source. However, better prompt allocation does not guarantee correct final masks when the downstream Sa2VA + SAM2 stack struggles with ambiguous appearance, weak mask initialization, or difficult propagation. This case therefore shows that the final quality remains lower-bounded by the robustness of the Stage2 segmentor.
+
+The bottom example reflects a different limitation: a clause decomposition failure in the upstream MLLM-based chunker. Once the referring expression is decomposed incorrectly, the downstream Stage1 salience maps, window proposal generation, and clause-aware ordered coverage selection are all conditioned on the wrong semantic structure, so the selected prompt frames become ineffective from the source. This failure is therefore not caused by local frame ranking alone, but by an upstream semantic error that propagates through the entire clause-aware pipeline.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{badCase01.png}\\[0.5em]
+\includegraphics[width=\linewidth]{badCase02.png}
+\caption{\textbf{Failure cases of the current pipeline.} \textbf{Top:} \method{} selects temporally relevant prompt frames, but Stage2 segmentation still fails in the downstream Sa2VA + SAM2 stack. \textbf{Bottom:} a clause decomposition failure corrupts the clause-aware Stage1 selection process and leads to ineffective prompt frames. These cases show that \method{} improves budgeted temporal evidence selection, but end-to-end success is still limited by both upstream query decomposition and downstream segmentation robustness.}
+\label{fig:coast_badcases}
+\end{figure}
+
+Taken together, badCase01 shows the lower bound imposed by Stage2, while badCase02 shows the pipeline sensitivity to incorrect clause decomposition; together they define the practical boundary of the current system.
 \FloatBarrier
 \bibliography{references}
 \bibliographystyle{unsrt}

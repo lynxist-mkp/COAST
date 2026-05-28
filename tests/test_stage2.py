@@ -13,6 +13,7 @@ def test_stage2_result_json_round_trip(tmp_path: Path) -> None:
     result = StageTwoResult(
         sample_key="mevis/vid1/0",
         backend="sa2va",
+        backend_runtime_mode="cuda_extension",
         stage1_artifact="artifacts/stage1/mevis__vid1__0.json",
         clip_indices=[1, 3, 5],
         clip_mask_path="artifacts/stage2/mevis__vid1__0/clip_masks.npy",

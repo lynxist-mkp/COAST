@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -100,6 +101,60 @@ def test_run_dry_run_writes_resolved_config(tmp_path: Path) -> None:
     assert payload["method"]["name"] == "coast_paper61_7"
     assert payload["dataset"]["name"] == "mevis"
     assert payload["method"]["clip_sampling_min_gap"] == 2
+
+
+def test_run_dry_run_applies_stage2_parallel_override_for_lisa_backend(tmp_path: Path) -> None:
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(tmp_path / "data"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli(
+        "run",
+        "--backend",
+        "lisa",
+        "--stage",
+        "stage2",
+        "--stage2-parallel-workers",
+        "2",
+        "--dry-run",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["backend"]["name"] == "lisa"
+    assert payload["runtime"]["stage2_parallel_workers"] == 2
+
+
+def test_run_dry_run_keeps_sa2va_parallel_alias_for_compatibility(tmp_path: Path) -> None:
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(tmp_path / "data"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli(
+        "run",
+        "--backend",
+        "sa2va",
+        "--stage",
+        "stage2",
+        "--sa2va-parallel-workers",
+        "3",
+        "--dry-run",
+        cwd=Path.cwd(),
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["backend"]["name"] == "sa2va"
+    assert payload["runtime"]["stage2_parallel_workers"] == 3
 
 
 def test_resolve_keys_file_fails_when_missing_unless_ignored(tmp_path: Path) -> None:
@@ -387,6 +442,106 @@ def test_build_mllm_chunker_runner_prefers_precomputed_outputs(tmp_path: Path, m
     assert runner(sample) == precomputed[sample_key(sample)]
 
 
+def test_build_segmenter_supports_lisa_and_referdino(tmp_path: Path, monkeypatch) -> None:
+    from coast import cli
+
+    built: list[tuple[str, str]] = []
+
+    class FakeLISASegmenter:
+        def __init__(self, cfg):
+            built.append(("lisa", cfg.backend.name))
+
+    class FakeReferDINOSegmenter:
+        def __init__(self, cfg):
+            built.append(("referdino", cfg.backend.name))
+
+    monkeypatch.setattr("coast.segmentation.backends.lisa.LISASegmenter", FakeLISASegmenter)
+    monkeypatch.setattr("coast.segmentation.backends.referdino.ReferDINOSegmenter", FakeReferDINOSegmenter)
+
+    env = {
+        "COAST_DATA_ROOT": str(tmp_path / "data"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+    lisa_cfg = load_resolved_config(backend="lisa", project_root=Path.cwd(), env=env)
+    referdino_cfg = load_resolved_config(backend="referdino", project_root=Path.cwd(), env=env)
+
+    cli.build_segmenter(lisa_cfg)
+    cli.build_segmenter(referdino_cfg)
+
+    assert built == [("lisa", "lisa"), ("referdino", "referdino")]
+
+
+def test_doctor_can_check_lisa_backend_paths(tmp_path: Path) -> None:
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(tmp_path / "data"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli("doctor", "--backend", "lisa", cwd=Path.cwd(), env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert "stage2: lisa:" in result.stdout
+
+
+def test_doctor_can_check_referdino_backend_paths(tmp_path: Path) -> None:
+    env = {
+        "PYTHONPATH": str(Path.cwd() / "src"),
+        "COAST_DATA_ROOT": str(tmp_path / "data"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+
+    result = run_cli("doctor", "--backend", "referdino", cwd=Path.cwd(), env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert "stage2: referdino:" in result.stdout
+
+
+def test_backend_path_validation_preserves_venv_symlink_path(tmp_path: Path) -> None:
+    from coast.segmentation.backends.common import ensure_file
+
+    target = tmp_path / "python-real"
+    target.write_text("")
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(target)
+
+    resolved = ensure_file(venv_python, kind="python")
+
+    assert resolved == venv_python
+
+
+def test_referdino_longrvos_defaults_resolve_explicitly(tmp_path: Path) -> None:
+    from coast.segmentation.backends.referdino import resolve_referdino_paths
+
+    repo_root = tmp_path / "ReferDINO"
+    (tmp_path / "models").mkdir()
+    (repo_root / "configs").mkdir(parents=True)
+    (repo_root / "configs" / "mevis_swinb.yaml").write_text("")
+    (repo_root / "ckpt").mkdir(parents=True)
+    (repo_root / "ckpt" / "ryt_mevis_swinb.pth").write_bytes(b"")
+    env = {
+        "COAST_DATA_ROOT": str(tmp_path / "data"),
+        "COAST_MODEL_ROOT": str(tmp_path / "models"),
+        "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+    }
+    cfg = load_resolved_config(
+        dataset="long_rvos",
+        split="valid",
+        backend="referdino",
+        project_root=Path.cwd(),
+        env=env,
+    )
+
+    config_path, checkpoint_path = resolve_referdino_paths(cfg)
+
+    assert config_path.name == "mevis_swinb.yaml"
+    assert checkpoint_path.name == "ryt_mevis_swinb.pth"
+
+
 def test_precompute_mllm_chunker_outputs_skips_force_single_clause(tmp_path: Path, monkeypatch) -> None:
     from dataclasses import replace
 
@@ -529,6 +684,224 @@ def test_stage2_run_writes_fake_backend_artifacts(tmp_path: Path, monkeypatch, c
     assert state["metrics"]["mevis/vid1/0"]["J&F"] == 1.0
 
 
+def test_stage2_cached_parallel_lisa_backend_uses_stage2_worker_pipeline(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits", "anno_id": [1]}},
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)]})
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class InlineExecutor:
+        def __init__(self, *args, **kwargs):
+            initializer = kwargs.get("initializer")
+            initargs = kwargs.get("initargs", ())
+            if initializer is not None:
+                initializer(*initargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def map(self, func, iterable, chunksize=1):
+            return [func(item) for item in iterable]
+
+    def fake_stage2_worker(payload):
+        clip_mask_path = Path(str(payload["clip_mask_path"]))
+        clip_mask_path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(clip_mask_path, np.ones((5, 4, 6), dtype=np.uint8))
+        cache_dir = Path(str(payload["clip_cache_dir"]))
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        np.save(cache_dir / "clip_masks.npy", np.ones((5, 4, 6), dtype=np.uint8))
+        (cache_dir / "result.json").write_text(
+            json.dumps(
+                {
+                    "fingerprint": str(payload["clip_fp"]),
+                    "sample_key": str(payload["key"]),
+                    "clip_indices": list(payload["clip_indices"]),
+                    "prediction_text": "lisa-parallel",
+                }
+            )
+        )
+        return {
+            "status": "ok",
+            "prediction_text": "lisa-parallel",
+            "clip_indices": list(payload["clip_indices"]),
+        }
+
+    monkeypatch.setattr(cli, "ProcessPoolExecutor", InlineExecutor)
+    monkeypatch.setattr(cli, "_stage2_worker_count", lambda cfg, job_count: 2)
+    monkeypatch.setattr(cli, "_init_stage2_backend_worker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_stage2_backend_clip_mask_worker", fake_stage2_worker)
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: np.ones(
+            (len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--backend",
+            "lisa",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "lisa_parallel",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+            "--stage2-parallel-workers",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "lisa_parallel"
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["stage2_backend"] == "lisa"
+    assert summary["stage2_completed"] == 1
+
+
+def test_stage2_cached_parallel_referdino_backend_uses_stage2_worker_pipeline(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from coast import cli
+
+    data_root = tmp_path / "data"
+    meta_dir = data_root / "video_datas" / "mevis" / "valid_u"
+    frame_dir = meta_dir / "JPEGImages" / "vid1"
+    frame_dir.mkdir(parents=True)
+    for idx in range(8):
+        Image.new("RGB", (6, 4), color=(idx, idx, idx)).save(frame_dir / f"{idx:05d}.jpg")
+    (meta_dir / "meta_expressions.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "vid1": {
+                        "frames": [f"{idx:05d}" for idx in range(8)],
+                        "expressions": {"0": {"exp": "the dog jumps and then sits", "anno_id": [1]}},
+                    }
+                }
+            }
+        )
+    )
+    (meta_dir / "mask_dict.json").write_text(
+        json.dumps({"1": [{"size": [4, 6], "counts": [0, 24]} for _ in range(8)]})
+    )
+    monkeypatch.setenv("COAST_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("COAST_MODEL_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("COAST_OUTPUT_ROOT", str(tmp_path / "runs"))
+
+    class InlineExecutor:
+        def __init__(self, *args, **kwargs):
+            initializer = kwargs.get("initializer")
+            initargs = kwargs.get("initargs", ())
+            if initializer is not None:
+                initializer(*initargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def map(self, func, iterable, chunksize=1):
+            return [func(item) for item in iterable]
+
+    def fake_stage2_worker(payload):
+        clip_mask_path = Path(str(payload["clip_mask_path"]))
+        clip_mask_path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(clip_mask_path, np.ones((5, 4, 6), dtype=np.uint8))
+        cache_dir = Path(str(payload["clip_cache_dir"]))
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        np.save(cache_dir / "clip_masks.npy", np.ones((5, 4, 6), dtype=np.uint8))
+        (cache_dir / "result.json").write_text(
+            json.dumps(
+                {
+                    "fingerprint": str(payload["clip_fp"]),
+                    "sample_key": str(payload["key"]),
+                    "clip_indices": list(payload["clip_indices"]),
+                    "prediction_text": "referdino-parallel",
+                }
+            )
+        )
+        return {
+            "status": "ok",
+            "prediction_text": "referdino-parallel",
+            "clip_indices": list(payload["clip_indices"]),
+        }
+
+    monkeypatch.setattr(cli, "ProcessPoolExecutor", InlineExecutor)
+    monkeypatch.setattr(cli, "_stage2_worker_count", lambda cfg, job_count: 2)
+    monkeypatch.setattr(cli, "_init_stage2_backend_worker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_stage2_backend_clip_mask_worker", fake_stage2_worker)
+    monkeypatch.setattr(
+        cli,
+        "propagate_with_sam2",
+        lambda *, frames, clip_indices, clip_masks, sam2_config, sam2_checkpoint, device, apply_postprocessing=True: np.ones(
+            (len(frames), frames[0].size[1], frames[0].size[0]), dtype=np.uint8
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "run",
+            "--backend",
+            "referdino",
+            "--experiment",
+            "paper/mevis_v1_main",
+            "--method",
+            "coast_test_no_chunker",
+            "--stage",
+            "stage2",
+            "--run-id",
+            "referdino_parallel",
+            "--max-samples",
+            "1",
+            "--ignore-missing-keys",
+            "--stage2-parallel-workers",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    run_dir = tmp_path / "runs" / "paper_mevis_v1_main" / "referdino_parallel"
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["stage2_backend"] == "referdino"
+    assert summary["stage2_completed"] == 1
+
+
 def test_parallel_result_only_repair_writes_metric_and_marks_completed(tmp_path: Path, monkeypatch) -> None:
     from PIL import Image
 
@@ -573,6 +946,7 @@ def test_parallel_result_only_repair_writes_metric_and_marks_completed(tmp_path:
     result = StageTwoResult(
         sample_key=sample_key(sample),
         backend="sa2va",
+        backend_runtime_mode="builtin",
         stage1_artifact="artifacts/stage1/mevis__vid1__0.json",
         clip_indices=[0, 1, 2, 3],
         clip_mask_path=str((sample_dir / "clip_masks.npy").relative_to(run_dir)),

@@ -104,3 +104,46 @@ def test_data_root_accepts_video_datas_directory(tmp_path: Path) -> None:
     )
 
     assert cfg.paths.data_root == str(data_root)
+
+
+def test_lisa_backend_resolves_runtime_and_worker_defaults(tmp_path: Path) -> None:
+    cfg = load_resolved_config(
+        backend="lisa",
+        project_root=Path.cwd(),
+        env={
+            "COAST_DATA_ROOT": str(tmp_path / "data"),
+            "COAST_MODEL_ROOT": str(tmp_path / "models"),
+            "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        },
+    )
+
+    assert cfg.backend.name == "lisa"
+    assert cfg.backend.stage2 == "lisa"
+    assert cfg.backend.repo_root.endswith("LISA")
+    assert cfg.backend.predictor_script.endswith("tools/predict_clip_worker.py")
+    assert cfg.backend.python.endswith(".venv/bin/python")
+    assert cfg.backend.precision == "bf16"
+    assert cfg.backend.worker_enabled is True
+    assert cfg.backend.worker_max_requests == 128
+    assert cfg.runtime.stage2_parallel_workers == 0
+
+
+def test_referdino_backend_resolves_runtime_defaults(tmp_path: Path) -> None:
+    cfg = load_resolved_config(
+        backend="referdino",
+        project_root=Path.cwd(),
+        env={
+            "COAST_DATA_ROOT": str(tmp_path / "data"),
+            "COAST_MODEL_ROOT": str(tmp_path / "models"),
+            "COAST_OUTPUT_ROOT": str(tmp_path / "runs"),
+        },
+    )
+
+    assert cfg.backend.name == "referdino"
+    assert cfg.backend.stage2 == "referdino"
+    assert cfg.backend.repo_root.endswith("ReferDINO")
+    assert cfg.backend.predictor_script.endswith("tools/predict_clip.py")
+    assert cfg.backend.python.endswith(".venv/bin/python")
+    assert cfg.backend.enable_amp is False
+    assert cfg.backend.config_path == ""
+    assert cfg.backend.checkpoint == ""
