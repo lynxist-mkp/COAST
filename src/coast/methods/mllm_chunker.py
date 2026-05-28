@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 from coast.cache import CacheManager
 from coast.datasets import SampleEntry, sample_key
 from coast.methods.chunking import chunk_expression
+
+logger = logging.getLogger(__name__)
 
 CHUNKER_CACHE_VERSION = "coast_mllm_chunker_v1"
 DEFAULT_CHUNKER_GENERATION_KWARGS = {
@@ -238,7 +241,7 @@ def _ensure_nonempty_clauses(expression: str, clauses: list[dict[str, Any]]) -> 
         "pose_or_attributes": [],
         "expected_target_count": 1,
     }
-    print("[mllmChunker] Model returned empty clauses; using single-clause fallback from the input sentence.")
+    logger.debug("[mllmChunker] Model returned empty clauses; using single-clause fallback from the input sentence.")
     return [fallback_clause], [cleaned_expr]
 
 
@@ -519,7 +522,7 @@ def chunk_sample_with_mllm(
                 "repetition_penalty": filtered_kwargs.get("repetition_penalty"),
                 "presence_penalty": filtered_kwargs.get("presence_penalty"),
             }
-            print(f"[mllmChunker] Attempt={label} kwargs={dbg_kwargs}")
+            logger.debug(f"[mllmChunker] Attempt={label} kwargs={dbg_kwargs}")
             with torch.inference_mode():
                 generated_ids = gen_model.generate(**model_inputs, **filtered_kwargs)
             trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(model_inputs["input_ids"], generated_ids)]
@@ -528,9 +531,9 @@ def chunk_sample_with_mllm(
             input_len = _token_count(model_inputs.get("input_ids"))
             gen_len = _token_count(generated_ids)
             delta = gen_len - input_len if (input_len >= 0 and gen_len >= 0) else -1
-            print(f"[mllmChunker] Attempt={label} tokens_generated={delta}, raw_len={len(raw)}")
+            logger.debug(f"[mllmChunker] Attempt={label} tokens_generated={delta}, raw_len={len(raw)}")
             if raw:
-                print(f"[mllmChunker] Attempt={label} raw head: {raw[:400]}")
+                logger.debug(f"[mllmChunker] Attempt={label} raw head: {raw[:400]}")
             sub_queries, structured_clauses, clause_source = _parse_clause_payload_with_source(raw, expression=sample.sentence)
             return raw, sub_queries, structured_clauses, clause_source
 
@@ -562,24 +565,24 @@ def chunk_sample_with_mllm(
             last_raw = raw_text
             if sub_queries and structured_clauses:
                 if label != "primary":
-                    print("[mllmChunker] Parsed after fallback greedy generation.")
+                    logger.debug("[mllmChunker] Parsed after fallback greedy generation.")
                 try:
                     clause_texts = [c.get("clause_text", "").strip() for c in structured_clauses]
-                    print(f"[mllmChunker] Parsed clauses: {clause_texts}")
+                    logger.debug(f"[mllmChunker] Parsed clauses: {clause_texts}")
                 except Exception:
                     pass
                 break
             if label == "primary" and len(attempts) > 1:
-                print("[mllmChunker] Primary generation unparsable; retrying with greedy settings...")
+                logger.debug("[mllmChunker] Primary generation unparsable; retrying with greedy settings...")
 
         if not sub_queries:
-            print("[mllmChunker] Both attempts failed to parse JSON; dumping raw output.")
+            logger.debug("[mllmChunker] Both attempts failed to parse JSON; dumping raw output.")
             preview = last_raw.strip().replace("\n", " ")[:400]
-            print(f'[mllmChunker] Raw output could not be parsed. Preview: "{preview}"')
-            print(f"[mllmChunker] Full raw saved to /tmp/mllm_chunker_raw.txt (len={len(last_raw)})")
+            logger.debug(f'[mllmChunker] Raw output could not be parsed. Preview: "{preview}"')
+            logger.debug(f"[mllmChunker] Full raw saved to /tmp/mllm_chunker_raw.txt (len={len(last_raw)})")
             if last_raw:
                 snippet = last_raw[:1200]
-                print(f"[mllmChunker] Raw head (truncated to 1200 chars): {snippet}")
+                logger.debug(f"[mllmChunker] Raw head (truncated to 1200 chars): {snippet}")
             _save_debug(last_raw)
             sub_queries, structured_clauses, clause_source = _fallback_from_expression(sample.sentence)
     except Exception:
@@ -687,7 +690,7 @@ def chunk_samples_batch(
             "top_k": filtered_kwargs.get("top_k"),
             "temperature": filtered_kwargs.get("temperature"),
         }
-        print(f"[mllmChunker][batch] Gen kwargs: {dbg_kwargs}, batch_size={len(chat_texts)}")
+        logger.debug(f"[mllmChunker][batch] Gen kwargs: {dbg_kwargs}, batch_size={len(chat_texts)}")
     except Exception:
         pass
 

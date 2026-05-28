@@ -1,0 +1,8 @@
+The connected_components.cu file in this directory is adapted from the  
+cctorch project (https://github.com/pytorch/extension-cpp), which is  
+licensed under the BSD 3-Clause License.  
+
+Copyright (c) Facebook, Inc. and its affiliates.  
+
+[Full BSD 3-Clause text applies - see original at  
+https://github.com/pytorch/extension-cpp]

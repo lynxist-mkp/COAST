@@ -55,9 +55,22 @@ MLLM chunker -> QFrame/LongCLIP -> WindowTop-k + score-aware clip sampling -> Sa
 - `max_windows_to_eval=12`
   - Stage1 输出到 Stage2 的最大候选窗口数。
 - `stage2=sa2va`
-  - 当前推荐的 Stage2 backend。
+  - 默认 Stage2 backend（库内直接调用）。
 - `sam2.enabled=true`
   - 开启 SAM2 全视频传播。
+
+其他可用 backend（通过 `--backend` 或实验 YAML 指定）：
+
+| Backend | 方式 | 说明 |
+|---|---|---|
+| `sa2va` | 库内调用 | 默认后端，HuggingFace Transformers |
+| `referdino` | 子进程 | ReferDINO 外部仓库，GroundingDINO Swin-B |
+| `lisa` | 持久 worker | LISA-7B 外部仓库，socket 复用进程 |
+
+切换 backend 示例：
+```bash
+uv run coast run --experiment paper/referdino_mevis --stage stage2 --max-samples 5
+```
 
 这组参数的目标是稳定复现当前 COAST 主线，而不是最大化探索空间。
 
@@ -70,18 +83,18 @@ MLLM chunker -> QFrame/LongCLIP -> WindowTop-k + score-aware clip sampling -> Sa
 建议环境变量：
 
 ```bash
-export COAST_DATA_ROOT=/mnt/csip-500/share/fuyijun/momentSegSa2Va/data
-export COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope
-export COAST_OUTPUT_ROOT=/mnt/csip-500/share/fuyijun/coast-runs
-export COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP
-export UV_CACHE_DIR=/mnt/csip-500/share/fuyijun/.uv-cache
+export COAST_DATA_ROOT=/path/to/momentSegSa2Va/data
+export COAST_MODEL_ROOT=/path/to/AI-ModelScope
+export COAST_OUTPUT_ROOT=/path/to/coast-runs
+export COAST_LONGCLIP_ROOT=/path/to/Long-CLIP
+export UV_CACHE_DIR=/path/to/.uv-cache
 ```
 
 说明：
 
 - `COAST_DATA_ROOT` 可以指向 `.../data`，也可以直接指向 `.../data/video_datas`。
 - COAST 会把 `.../data/video_datas` 规范化回父级数据目录。
-- `UV_CACHE_DIR` 默认就是 `/mnt/csip-500/share/fuyijun/.uv-cache`，通常不需要再改。
+- `UV_CACHE_DIR` 默认就是 `/path/to/.uv-cache`，通常不需要再改。
 - Stage2 全局缓存默认落在 `${COAST_OUTPUT_ROOT}/cache`。
 - 如果你想把缓存放到别处，再显式设置 `COAST_CACHE_ROOT`。
 
@@ -186,10 +199,10 @@ uv run coast run \
 
 ```bash
 CUDA_VISIBLE_DEVICES=3 \
-COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope \
-COAST_DATA_ROOT=/mnt/csip-500/share/fuyijun/momentSegSa2Va/data \
-COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP \
-COAST_OUTPUT_ROOT=/mnt/csip-500/share/fuyijun/coast-runs \
+COAST_MODEL_ROOT=/path/to/AI-ModelScope \
+COAST_DATA_ROOT=/path/to/momentSegSa2Va/data \
+COAST_LONGCLIP_ROOT=/path/to/Long-CLIP \
+COAST_OUTPUT_ROOT=/path/to/coast-runs \
 uv run coast run \
   --experiment paper/mevis_v1_main \
   --stage stage2 \
@@ -211,10 +224,10 @@ uv run coast run \
 
 ```bash
 CUDA_VISIBLE_DEVICES=3 \
-COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope \
-COAST_DATA_ROOT=/mnt/csip-500/share/fuyijun/momentSegSa2Va/data \
-COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP \
-COAST_OUTPUT_ROOT=/mnt/csip-500/share/fuyijun/coast-runs \
+COAST_MODEL_ROOT=/path/to/AI-ModelScope \
+COAST_DATA_ROOT=/path/to/momentSegSa2Va/data \
+COAST_LONGCLIP_ROOT=/path/to/Long-CLIP \
+COAST_OUTPUT_ROOT=/path/to/coast-runs \
 uv run coast run \
   --experiment paper/mevis_v1_main \
   --stage stage2 \
@@ -240,10 +253,10 @@ J&F = 0.6609841167228466
 
 ```bash
 CUDA_VISIBLE_DEVICES=2 \
-COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope \
-COAST_DATA_ROOT=/mnt/csip-500/share/fuyijun/momentSegSa2Va/data \
-COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP \
-COAST_OUTPUT_ROOT=/mnt/csip-500/share/fuyijun/coast-runs \
+COAST_MODEL_ROOT=/path/to/AI-ModelScope \
+COAST_DATA_ROOT=/path/to/momentSegSa2Va/data \
+COAST_LONGCLIP_ROOT=/path/to/Long-CLIP \
+COAST_OUTPUT_ROOT=/path/to/coast-runs \
 uv run coast run \
   --experiment paper/mevis_v1_main \
   --stage stage2 \
@@ -330,10 +343,10 @@ uv run coast run \
 
 ```bash
 CUDA_VISIBLE_DEVICES=2 \
-COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope \
-COAST_DATA_ROOT=/mnt/csip-500/share/fuyijun/momentSegSa2Va/data \
-COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP \
-COAST_OUTPUT_ROOT=/mnt/csip-500/share/fuyijun/coast-runs \
+COAST_MODEL_ROOT=/path/to/AI-ModelScope \
+COAST_DATA_ROOT=/path/to/momentSegSa2Va/data \
+COAST_LONGCLIP_ROOT=/path/to/Long-CLIP \
+COAST_OUTPUT_ROOT=/path/to/coast-runs \
 uv run coast run \
   --experiment paper/mevis_v1_main \
   --stage stage2 \
@@ -425,7 +438,7 @@ J&F = 0.6609841167228466
 - 提升约 `2.31x`
 - 结果严格一致
 
-更完整说明见 [docs/stage2_repair_benchmark.md](/mnt/csip-500/share/fuyijun/COAST/docs/stage2_repair_benchmark.md)。
+更完整说明见 [docs/stage2_repair_benchmark.md](/path/to/COAST/docs/stage2_repair_benchmark.md)。
 
 这些数字的用途是：
 

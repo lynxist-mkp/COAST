@@ -33,7 +33,7 @@ _ARTIFACT_FILES = (
     "samples.csv",
     "logs/run.log",
 )
-DEFAULT_OUTPUT_ROOT = Path("/mnt/csip-500/share/fuyijun/coast-runs")
+DEFAULT_OUTPUT_ROOT = Path.cwd() / "coast-runs"
 
 
 def _default_cache_root() -> Path:

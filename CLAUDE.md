@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-COAST is a RefVOS (Referring Video Object Segmentation) experiment toolkit. The paper mainlines are `paper/mevis_v1_main` (MeViS V1, J&F=61.7) and `paper/mevis_v2_main` (MeViS V2, J&F=59.4), both using method `coast_paper61_7`. Pipeline: MLLM chunker → LongCLIP/QFrame scoring (GPU-batched) → WindowTop-k → score-aware clip sampling → Sa2VA clip masks → SAM2 full-video propagation (multi-process parallel) → J&F evaluation. See `configs/experiments/paper.yaml` for the full experiment registry.
+COAST is a RefVOS (Referring Video Object Segmentation) experiment toolkit. The paper mainlines are `paper/mevis_v1_main` (MeViS V1) and `paper/mevis_v2_main` (MeViS V2), both using method `coast_paper61_7`. Pipeline: MLLM chunker → LongCLIP/QFrame scoring (GPU-batched) → WindowTop-k → score-aware clip sampling → Sa2VA clip masks → SAM2 full-video propagation (multi-process parallel) → J&F evaluation. See `configs/experiments/paper.yaml` for the full experiment registry.
 
 ## Commands
 
@@ -196,7 +196,6 @@ FastAPI app serving Jinja2 templates. Main pages: Runs, Run Detail, Failures, Co
 - [`docs/setup.md`](docs/setup.md) — environment setup and web UI details
 - [`docs/progress.md`](docs/progress.md) — current development progress
 - [`docs/coast_inheritance_roadmap.md`](docs/coast_inheritance_roadmap.md) — inherited capabilities and refactoring roadmap
-- [`docs/09_STD_Baseline_Config.md`](docs/09_STD_Baseline_Config.md) — standard baseline config reference (V1 J&F=61.70, V2 J&F=59.37)
 - [`docs/stage2_repair_benchmark.md`](docs/stage2_repair_benchmark.md) — retry-mode repair benchmark on real runs
 - [`docs/web/web_prd.md`](docs/web/web_prd.md) — web UI product requirements
 - [`docs/adding_backend.md`](docs/adding_backend.md) / [`docs/adding_dataset.md`](docs/adding_dataset.md) — guides for adding new backends/datasets
@@ -245,7 +244,7 @@ Tests are CPU-safe and require no GPU. 18 test files in `tests/`, roughly one pe
 | `COAST_DATA_ROOT` | Dataset root (auto-normalizes `video_datas` subpath) |
 | `COAST_MODEL_ROOT` | Model registry root |
 | `COAST_OUTPUT_ROOT` | Run output directory |
-| `COAST_LONGCLIP_ROOT` | Long-CLIP repo checkout (default: `/mnt/csip-500/share/fuyijun/Long-CLIP`) |
+| `COAST_LONGCLIP_ROOT` | Long-CLIP repo checkout (default: `/path/to/Long-CLIP`) |
 | `COAST_CACHE_ROOT` | Override cache directory |
 | `UV_TORCH_BACKEND` | Set to `auto` for GPU env scripts |
 | `COAST_DOCTOR_FORCE_MISSING` | Comma-separated packages to report as missing in doctor |

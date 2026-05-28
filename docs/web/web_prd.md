@@ -457,7 +457,7 @@ Web 需要直接读取以下运行产物：
 
 当前主线默认索引根目录与 CLI 主线文档保持一致：
 
-- 默认 `COAST_OUTPUT_ROOT` 为 `/mnt/csip-500/share/fuyijun/coast-runs`
+- 默认 `COAST_OUTPUT_ROOT` 为 `/path/to/coast-runs`
 - 如果环境变量显式设置了 `COAST_OUTPUT_ROOT`，Web 应优先使用显式值
 
 ### 11.2 与现有报表逻辑的关系
@@ -572,6 +572,6 @@ Web 不应重复实现底层验收逻辑，而应直接建立在现有报表逻�
 - review data 已独立存放在 Web 本地 SQLite 中，不写回 run 目录。
 - `Sample Review` 已提供按帧原图和 mask overlay 预览接口。
 - Web 首版导出已落地：`Run Detail`、`Compare`、`Reviews`、`Failures` 四处支持 CSV 下载。
-- 当前默认索引根目录已对齐主线运行文档：未显式设置 `COAST_OUTPUT_ROOT` 时回退到 `/mnt/csip-500/share/fuyijun/coast-runs`。
+- 当前默认索引根目录已对齐主线运行文档：未显式设置 `COAST_OUTPUT_ROOT` 时回退到 `/path/to/coast-runs`。
 - 当前未覆盖的后续方向包括：review list inline actions、JSON 导出、README/本地启动说明收口。
 - 相关验证已覆盖 Web 首页、详情页、失败页、对比页、样例审查、审查列表、索引层、review store 和报表校验测试。

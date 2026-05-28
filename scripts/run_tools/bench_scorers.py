@@ -3,10 +3,9 @@ import os, sys, time
 from pathlib import Path
 
 sys.path.insert(0, "src")
-os.environ["COAST_DATA_ROOT"] = "/mnt/csip-500/share/fuyijun/momentSegSa2Va/data"
-os.environ["COAST_MODEL_ROOT"] = "/mnt/csip-500/share/fuyijun/AI-ModelScope"
-os.environ["COAST_OUTPUT_ROOT"] = "/mnt/csip-500/share/fuyijun/COAST/runs"
-os.environ["COAST_LONGCLIP_ROOT"] = "/mnt/csip-500/share/fuyijun/Long-CLIP"
+for _var in ("COAST_DATA_ROOT", "COAST_MODEL_ROOT", "COAST_OUTPUT_ROOT", "COAST_LONGCLIP_ROOT"):
+    if _var not in os.environ:
+        raise SystemExit(f"{_var} must be set in the environment before running this script")
 
 from coast.config import load_resolved_config
 from coast.datasets import collect_samples, sample_key

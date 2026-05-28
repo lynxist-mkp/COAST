@@ -1,19 +1,18 @@
 # COAST 进展规范
 
-最后更新：2026-05-01
+最后更新：2026-05-09
 
 本文档是 COAST 的长期记忆与状态快照。
 它只记录已经提交、已经验证、可以被人类和 Agent 直接依赖的事实，不把当前工作区里未提交的实现写成既成事实。
 
 ## 当前状态
 
-当前稳定工作分支是 `feature/stage2-sa2va-sam2`。
-这条分支承载的是当前已经验证过的论文主线，而不是实验性的后端集合。
+当前在 `main` 分支上工作。
 
 当前稳定主干链路如下：
 
 ```text
-MLLM chunker -> QFrame/LongCLIP -> WindowTop-k + score-aware clip sampling -> Sa2VA clip segmentation -> SAM2 full-video propagation -> MeViS J/F/J&F evaluation
+MLLM chunker -> QFrame/LongCLIP -> WindowTop-k + score-aware clip sampling -> Stage2 backend clip segmentation -> SAM2 full-video propagation -> J/F/J&F evaluation
 ```
 
 当前默认论文配置可以概括为：
@@ -49,7 +48,6 @@ coast_stable_uniform = 与论文主线相同的 Stage1 选窗逻辑 + uniform cl
 ### 已保留接口或概念，但尚未完成 COAST 化落地
 
 - `MethodConfig` 保留了 `qframe_use_gumbel`、`qframe_query_aware`、`qframe_multi_res` 等字段，但当前稳定事实只覆盖 `qframe_interp`、`window_topk`、`use_mllm_chunker` 和已验证的主线组合。
-- `configs/backend/` 下已经声明了 `mllm-sam2`、`lisa`、`referdino`、`sam3lite`，但当前 `build_segmenter()` 仍只允许真实执行 `backend=sa2va`。
 - COAST Web 已经有运行列表、状态、失败概览和中英文界面壳层，但还不是 US-TSG `visualize-app` 那种按 sample 深入对照的等价替代物。
 
 这部分不应理解成“同步进度落后”，而应理解成“COAST 还没有把这些旧能力改造成符合新仓库设计的正式能力”。
@@ -61,13 +59,37 @@ coast_stable_uniform = 与论文主线相同的 Stage1 选窗逻辑 + uniform cl
 - `paper_suite`、nightly/full validation sweep、fixed-key 成套实验编排与统计汇总。
 - 与 `visualize-app` 对齐的 sample 级 manifest/export 语义。
 
+### 新近完成的 Stage2 backend 继承
+
+- `backend=lisa` 已经接入 `coast run --stage stage2` 主链路。
+- `backend=referdino` 已经接入 `coast run --stage stage2` 主链路，并已在 RTX 5090 (Blackwell, CUDA 12.9) 上通过真实 smoke test 验证。
+- 两者都共享现有的 Stage1 选窗、`clip_masks -> full_masks -> metrics` 批阶段缓存、失败恢复、`summary/state` 契约，以及可选的 SAM2 全视频传播。
+- 第一版采用外部 runtime 封装，而不是库内直接调用：
+  - `lisa` 通过持久 worker 复用外部模型进程。
+  - `referdino` 通过批量 predictor subprocess 执行。
+- `coast doctor` 现在可以按解析到的 backend 检查 `sa2va` / `lisa` / `referdino` 的本地依赖状态。
+- 实验注册表中 3 个 ReferDINO 实验（`backend_referdino_mevis/ytvos/davis`）已从 `pending_migration` 迁移为 `runnable`，位于 `backend_swap` 组。
+
+#### ReferDINO 环境配置要点
+
+ReferDINO 外部仓库 (`../ReferDINO`) 需要在 RTX 5090 + CUDA 12.9 环境下做以下适配：
+- PyTorch 需从 `2.7.1+cu128` 升级到 `2.11.0+cu129`（匹配系统 CUDA 12.9）
+- MSDA CUDA 扩展需从 `models/GroundingDINO/ops/` 重新编译（`TORCH_CUDA_ARCH_LIST="9.0;12.0"`）
+- 需要 `tools/predict_clip.py` 推理入口脚本
+- `ms_deform_attn.py` 需要 `describe_msda_runtime()` / `REFERDINO_FORCE_PYTORCH_MSDA` 运行时检测
+
+验证命令：
+```bash
+uv run coast doctor --backend referdino
+```
+
 这里最重要的原则是：
 
 - COAST 只继承 US-TSG 中被验证过、值得长期维护的基础能力。
 - COAST 不继承 US-TSG 的历史脚本堆积、本地路径约定和一次性实验组织方式。
 - 对于仍有价值但设计过重或耦合过深的能力，COAST 应该重写或重构，而不是照搬。
 
-后续统一路线见 [docs/coast_inheritance_roadmap.md](/mnt/csip-500/share/fuyijun/COAST/docs/coast_inheritance_roadmap.md)。
+后续统一路线见 [docs/coast_inheritance_roadmap.md](/path/to/COAST/docs/coast_inheritance_roadmap.md)。
 
 ## 稳定能力
 
@@ -76,7 +98,7 @@ coast_stable_uniform = 与论文主线相同的 Stage1 选窗逻辑 + uniform cl
 结论：COAST 现在把 CPU 安全依赖和 GPU 运行时栈分开管理，GPU 依赖通过 `uv` 脚本化同步。
 
 - GPU 运行时通过 `scripts/env/sync_gpu.sh` 安装，而不是在 README 里散落手工命令。
-- `UV_CACHE_DIR` 默认固定为 `/mnt/csip-500/share/fuyijun/.uv-cache`，用于承载大型 wheel 缓存。
+- `UV_CACHE_DIR` 默认固定为 `/path/to/.uv-cache`，用于承载大型 wheel 缓存。
 - `coast doctor --strict-gpu` 会把 `nvidia-smi`、CUDA 版 `torch`、`torchvision`、`vllm`、`flash_attn`、`ftfy`、`pillow`、`setuptools`、`transformers`、`qwen_vl_utils`、`hydra` 和 `omegaconf` 当作一组完整 GPU 运行时检查项。
 - FlashAttention 只允许走官方预编译 wheel 路径；COAST 不会静默回退到源码编译。
 
@@ -202,7 +224,7 @@ J&F = 0.611815072002257
 被验证的真实 run 路径是：
 
 ```text
-/mnt/csip-500/share/fuyijun/coast-runs/paper_mevis_v1_main/full-mevis-v1-gpu2
+/path/to/coast-runs/paper_mevis_v1_main/full-mevis-v1-gpu2
 ```
 
 该 run 是一个 `retry-mode missing` 恢复 run，关键状态如下：
@@ -234,7 +256,7 @@ J&F = 0.611815072002257
 - `same_keys = true`
 - `same_values = true`
 
-更完整的 benchmark 说明见 [docs/stage2_repair_benchmark.md](/mnt/csip-500/share/fuyijun/COAST/docs/stage2_repair_benchmark.md)。
+更完整的 benchmark 说明见 [docs/stage2_repair_benchmark.md](/path/to/COAST/docs/stage2_repair_benchmark.md)。
 
 ## 当前默认操作约束
 
@@ -255,12 +277,11 @@ J&F = 0.611815072002257
 
 - GPU 显存自动监测与批次/worker 数量自动计算已通过 `src/coast/env/gpu_monitor.py` 落地，但跨 GPU 任务分配仍需人工指定 `CUDA_VISIBLE_DEVICES`。
 - `retry-mode missing` 已经显著提速，但 worker 数仍是简单的上限策略，不是机器自适应调优。
-- 当前稳定事实仍然集中在 `mllm chunker + qframe + sa2va + sam2` 论文主线，COAST 还没有把 US-TSG 中其余基础能力重构成同等稳定的正式能力。
 - Web 观测层已经有 run 级壳层，但 sample 级比对、实验导出和 visualize-app 等价联动尚未完成。
 
 高信号下一步：
 
-1. 先把 `mllm chunker + qframe + sa2va + sam2` 主线跑稳到完整 `MeViS V1 793-key`，继续巩固 COAST 当前最可信的核心。
-2. 以 [docs/coast_inheritance_roadmap.md](/mnt/csip-500/share/fuyijun/COAST/docs/coast_inheritance_roadmap.md) 为准，优先继承 US-TSG 中最基础、最通用、最值得长期保留的能力，而不是继续搬运旧仓库表层结构。
-3. 在不破坏 `state.json` / `metrics.jsonl` / `summary.json` / `run.log` 契约的前提下，把 scorer、backend、wrap-B、suite 和 sample 级导出逐步 COAST 化。
-4. 对于历史负担重、耦合深、收益不稳定的旧能力，先做取舍判断，再决定是否进入 COAST。
+1. 把 `mllm chunker + qframe + sa2va + sam2` 主线跑稳到完整 `MeViS V1 793-key`，继续巩固 COAST 当前最可信的核心。
+2. 验证 `backend=referdino` 在全量数据集上的指标，完成 `backend_swap` 实验组的正式报告。
+3. 以 [docs/coast_inheritance_roadmap.md](/path/to/COAST/docs/coast_inheritance_roadmap.md) 为准，继续继承 scorer（Sa2VA-QA / MLLM）和其余 backend（`mllm-sam2`、`sam3lite`）。
+4. 在不破坏 `state.json` / `metrics.jsonl` / `summary.json` / `run.log` 契约的前提下，把 wrap-B、suite 和 sample 级导出逐步 COAST 化。

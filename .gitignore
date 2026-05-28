@@ -12,6 +12,9 @@ runs/
 artifacts/
 logs/
 configs/local.yaml
+.env
+.DS_Store
+*.log
 keys/*.txt
 !keys/.gitkeep
 !keys/mevis_v1.txt

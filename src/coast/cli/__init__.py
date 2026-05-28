@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 from concurrent.futures import ProcessPoolExecutor
 import json
 import os
 import platform
 import sys
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from time import strftime
 
 import numpy as np
@@ -36,6 +38,7 @@ from coast.methods.mllm_chunker import (
     release_mllm_chunker_runtime,
 )
 from coast.methods.mosaic import select_sampled_positions
+from coast.methods.baseline import build_baseline_stage1
 from coast.methods.stage1 import (
     StageOneResult,
     artifact_name,
@@ -63,12 +66,18 @@ _STAGE2_REPAIR_WORKER_CONTEXT: dict[str, object] | None = None
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the COAST CLI argument parser with all subcommands."""
     parser = argparse.ArgumentParser(prog="coast", description="COAST RefVOS experiment CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     doctor = sub.add_parser("doctor", help="Check runtime, CUDA, and path readiness.")
     doctor.add_argument("--mock", action="store_true", help="Run CPU-safe mock checks for CI.")
     doctor.add_argument("--strict-gpu", action="store_true", help="Require the full GPU runtime stack.")
+    doctor.add_argument("--experiment", default=None, help="Experiment preset, e.g. paper/mevis_v1_main.")
+    doctor.add_argument("--method", default=None, help="Method preset name.")
+    doctor.add_argument("--dataset", default=None, help="Dataset preset name.")
+    doctor.add_argument("--split", default=None, help="Dataset split or alias.")
+    doctor.add_argument("--backend", default=None, help="Backend preset name.")
 
     run = sub.add_parser("run", help="Resolve and run an experiment.")
     run.add_argument("--experiment", default=None, help="Experiment preset, e.g. paper/mevis_v1_main.")
@@ -86,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--refresh-cache", action="store_true", help="Recompute and overwrite cache entries touched by this run.")
     run.add_argument("--retry-mode", choices=["none", "failed", "missing"], default="none", help="Retry only failed or missing stage2 samples from the existing run.")
     run.add_argument("--sam2-parallel-workers", type=int, default=None, help="Number of parallel SAM2 workers (0=sequential, -1=auto). Default: 0.")
+    run.add_argument("--stage2-parallel-workers", type=int, default=None, help="Number of parallel Stage2 clip-mask workers (0=sequential, -1=auto). Default: 0.")
     run.add_argument("--sa2va-parallel-workers", type=int, default=None, help="Number of parallel Sa2VA workers (0=sequential, -1=auto). Default: 0.")
     run.add_argument("--mllm-chunker-batch-size", type=int, default=None, help="MLLM chunker batch size (0=auto, 1=sequential). Default: 0.")
     run.add_argument("--dry-run", action="store_true", help="Print resolved config and do not run models.")
@@ -271,13 +281,21 @@ def _select_stage2_execution_samples(
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    """Validate the environment: paths, models, datasets, and GPU stack."""
     print("COAST doctor")
     print(f"python: {platform.python_version()}")
     if args.mock:
         print("mock: ok")
         return 0
     try:
-        cfg = load_resolved_config(project_root=Path.cwd())
+        cfg = load_resolved_config(
+            experiment=args.experiment,
+            method=args.method,
+            dataset=args.dataset,
+            split=args.split,
+            backend=args.backend,
+            project_root=Path.cwd(),
+        )
     except ConfigError as exc:
         print(f"config: {exc}")
         cfg = None
@@ -320,13 +338,38 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"frames={'ok' if report.frames_ok else 'missing'} "
                 f"annotations={'ok' if report.annotations_ok else 'missing'}"
             )
-        try:
-            from coast.segmentation.sa2va import validate_sa2va_model_path
+        if cfg.backend.name == "sa2va":
+            try:
+                from coast.segmentation.sa2va import validate_sa2va_model_path
 
-            validate_sa2va_model_path(Path(cfg.backend.model_path))
-            print(f"stage2: sa2va: ok ({cfg.backend.model_path})")
-        except Exception as exc:
-            print(f"stage2: sa2va: missing ({cfg.backend.model_path}) {exc}")
+                validate_sa2va_model_path(Path(cfg.backend.model_path))
+                print(f"stage2: sa2va: ok ({cfg.backend.model_path})")
+            except Exception as exc:
+                print(f"stage2: sa2va: missing ({cfg.backend.model_path}) {exc}")
+        elif cfg.backend.name == "lisa":
+            try:
+                from coast.segmentation.backends.lisa import validate_lisa_backend
+
+                report = validate_lisa_backend(cfg)
+                print(
+                    "stage2: lisa: ok "
+                    f"(repo={report.repo_root}, python={report.python}, script={report.predictor_script}, "
+                    f"model={report.model_path}, vision_pretrained={report.vision_pretrained}, vision_tower={report.vision_tower})"
+                )
+            except Exception as exc:
+                print(f"stage2: lisa: missing ({cfg.backend.repo_root}) {exc}")
+        elif cfg.backend.name == "referdino":
+            try:
+                from coast.segmentation.backends.referdino import validate_referdino_backend
+
+                report = validate_referdino_backend(cfg)
+                print(
+                    "stage2: referdino: ok "
+                    f"(repo={report.repo_root}, python={report.python}, script={report.predictor_script}, "
+                    f"config={report.config_path}, checkpoint={report.checkpoint}, runtime={report.runtime.mode})"
+                )
+            except Exception as exc:
+                print(f"stage2: referdino: missing ({cfg.backend.repo_root}) {exc}")
         sam2_config = Path(cfg.backend.sam2.config)
         sam2_checkpoint = Path(cfg.backend.sam2.checkpoint)
         sam2_ok = sam2_config.is_file() and sam2_checkpoint.is_file()
@@ -372,6 +415,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """Run the COAST pipeline: stage1 (scoring+windows) and/or stage2 (segmentation+propagation)."""
     cfg = load_resolved_config(
         experiment=args.experiment,
         method=args.method,
@@ -389,8 +433,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         runtime_overrides["scores_file"] = args.scores_file
     if args.sam2_parallel_workers is not None:
         runtime_overrides["sam2_parallel_workers"] = args.sam2_parallel_workers
-    if args.sa2va_parallel_workers is not None:
-        runtime_overrides["sa2va_parallel_workers"] = args.sa2va_parallel_workers
+    if args.stage2_parallel_workers is not None:
+        runtime_overrides["stage2_parallel_workers"] = args.stage2_parallel_workers
+    elif args.sa2va_parallel_workers is not None and cfg.backend.name == "sa2va":
+        runtime_overrides["stage2_parallel_workers"] = args.sa2va_parallel_workers
     if args.mllm_chunker_batch_size is not None:
         runtime_overrides["mllm_chunker_batch_size"] = args.mllm_chunker_batch_size
     if runtime_overrides:
@@ -510,6 +556,14 @@ def cmd_run(args: argparse.Namespace) -> int:
             else {}
         )
         gpu_timing = GPUTiming()
+        backend_runtime_mode = _stage2_backend_runtime_mode(cfg)
+        _append_run_log(
+            run_log,
+            "backend_runtime",
+            stage=stage,
+            backend=cfg.backend.name,
+            runtime_mode=backend_runtime_mode,
+        )
         if args.no_cache:
             cache_stats = CacheStats(enabled=False)
             _append_run_log(run_log, "stage_start", stage=stage, sample_count=len(execution_samples), cache_enabled=False)
@@ -562,6 +616,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "stage2_completed": stage2_completed,
             "stage2_failed": stage2_failed,
             "stage2_backend": cfg.backend.name,
+            "stage2_backend_runtime_mode": backend_runtime_mode,
             "sam2_enabled": bool(cfg.backend.sam2.enabled),
             "metrics_count": metrics_summary.get("count", 0),
             "missing_gt": missing_gt,
@@ -808,7 +863,10 @@ def _run_stage2_samples(
                 continue
             try:
                 stage1_artifact = stage1_artifact_dir / artifact_name(key)
-                if stage1_artifact.is_file():
+                if cfg.method.baseline_mode == "uniform_prompt":
+                    stage1_result = build_baseline_stage1(sample, method=cfg.method)
+                    stage1_result.write_json(stage1_artifact)
+                elif stage1_artifact.is_file():
                     stage1_result = StageOneResult.from_dict(json.loads(stage1_artifact.read_text()))
                 else:
                     stage1_result = run_stage1(sample, method=cfg.method, scorer=scorer, chunker_runner=chunker_runner)
@@ -830,6 +888,7 @@ def _run_stage2_samples(
                 clip_masks = normalize_masks_array(raw_masks)
                 if clip_masks is None:
                     raise RuntimeError("Stage2 backend returned invalid clip masks")
+                runtime_mode = _prediction_runtime_mode(prediction, default=_stage2_backend_runtime_mode(cfg))
                 sample_dir.mkdir(parents=True, exist_ok=True)
                 clip_mask_path = sample_dir / "clip_masks.npy"
                 np.save(clip_mask_path, clip_masks)
@@ -853,6 +912,7 @@ def _run_stage2_samples(
                 result = StageTwoResult(
                     sample_key=key,
                     backend=cfg.backend.name,
+                    backend_runtime_mode=runtime_mode,
                     stage1_artifact=str(stage1_artifact.relative_to(stage1_artifact.parents[2])),
                     clip_indices=clip_indices,
                     clip_mask_path=str(clip_mask_path.relative_to(stage1_artifact.parents[2])),
@@ -881,13 +941,13 @@ def _run_stage2_samples(
                         state.record_metric(key, metric)
                 _append_run_log(run_log, "sample_completed", stage="stage2", key=key)
             except Exception as exc:
-                state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                state.record_skip(key, f"stage2_failed:{_error_type_name(exc)}:{exc}")
                 _append_run_log(
                     run_log,
                     "sample_failed",
                     stage="stage2",
                     key=key,
-                    error_type=type(exc).__name__,
+                    error_type=_error_type_name(exc),
                     error_message=str(exc),
                 )
                 stage2_failed += 1
@@ -905,6 +965,7 @@ def _run_stage2_samples(
             missing_gt += missing_gt_count
         return stage1_completed, stage1_failed, stage2_completed, stage2_failed, missing_gt
     finally:
+        _close_segmenter_runtime(segmenter)
         release_mllm_chunker_runtime()
 
 
@@ -978,6 +1039,42 @@ def _run_stage2_samples_cached(
                 continue
             if status == "result_only" and cfg.runtime.resume:
                 result_only_samples.append(sample)
+                continue
+
+            # Baseline fast path: skip QFrame scoring and window selection.
+            if cfg.method.baseline_mode == "uniform_prompt":
+                try:
+                    stage1_result = build_baseline_stage1(sample, method=cfg.method)
+                    stage1_result.write_json(stage1_artifact_dir / artifact_name(key))
+                    # Generate a sample-unique fingerprint for downstream cache phases.
+                    baseline_qframe_fp = CacheManager.fingerprint(
+                        {
+                            "kind": "baseline_stage1",
+                            "sample_key": key,
+                            "method": asdict(cfg.method),
+                        }
+                    )
+                    stage1_fp = stage1_fingerprint(baseline_qframe_fp, cfg.method)
+                    contexts.append(
+                        {
+                            "sample": sample,
+                            "key": key,
+                            "clauses": stage1_result.clauses,
+                            "structured_clauses": stage1_result.structured_clauses,
+                            "clause_source": stage1_result.clause_source,
+                            "frame_indices": stage1_result.frame_indices,
+                            "score_maps": {},
+                            "qframe_fp": baseline_qframe_fp,
+                            "stage1_result": stage1_result,
+                            "stage1_fp": stage1_fp,
+                        }
+                    )
+                    stage1_completed += 1
+                    _append_run_log(run_log, "sample_baseline", stage="stage1", key=key)
+                except Exception as exc:
+                    state.record_skip(key, f"stage1_failed:{type(exc).__name__}:{exc}")
+                    stage1_failed += 1
+                    stage2_failed += 1
                 continue
 
             try:
@@ -1196,6 +1293,10 @@ def _run_stage2_samples_cached(
         for context in contexts:
             sample = context["sample"]
             key = str(context["key"])
+            # Baseline context already has a StageOneResult; skip plan building.
+            if context.get("stage1_result"):
+                planned_contexts.append(context)
+                continue
             try:
                 stage1_fp = stage1_fingerprint(str(context["qframe_fp"]), cfg.method)
                 stage1_payload = cache.read_json("stage1_plans", stage1_fp, stats=cache_stats, kind="stage1")
@@ -1234,16 +1335,16 @@ def _run_stage2_samples_cached(
                     "sample_failed",
                     stage="stage1",
                     key=key,
-                    error_type=type(exc).__name__,
+                    error_type=_error_type_name(exc),
                     error_message=str(exc),
                 )
                 stage1_failed += 1
                 stage2_failed += 1
 
-        _sa2va_start = time.perf_counter()
+        _stage2_start = time.perf_counter()
         clipped_contexts: list[dict[str, object]] = []
-        sa2va_pending: list[dict[str, object]] = []
-        _sa2va_parallel = cfg.runtime.sa2va_parallel_workers != 0
+        stage2_pending: list[dict[str, object]] = []
+        _stage2_parallel = cfg.runtime.stage2_parallel_workers != 0
 
         for context in planned_contexts:
             sample = context["sample"]
@@ -1253,22 +1354,24 @@ def _run_stage2_samples_cached(
             try:
                 stage1_result = context["stage1_result"]
                 stage1_fp = str(context["stage1_fp"])
-                clip_fp = mask_fingerprint("clip_mask", stage1_fp, file_identity(cfg.backend.model_path))
+                clip_fp = mask_fingerprint("clip_mask", stage1_fp, _backend_identity(cfg))
                 clip_cache_dir = cache.dir_path("clip_masks", clip_fp)
                 clip_cache_mask = clip_cache_dir / "clip_masks.npy"
                 clip_cache_result = clip_cache_dir / "result.json"
                 clip_mask_path = sample_dir / "clip_masks.npy"
                 prediction_text = ""
+                runtime_mode = ""
                 clip_indices = list(stage1_result.selected_clip_indices)
                 if _cache_file_available(cache, clip_cache_mask, clip_cache_result, cache_stats, "clip_mask"):
                     _append_run_log(run_log, "cache_hit", stage="clip_masks", kind="clip_mask", key=key)
                     copy_or_link(clip_cache_mask, clip_mask_path)
                     clip_payload = json.loads(clip_cache_result.read_text())
                     prediction_text = str(clip_payload.get("prediction_text") or "")
+                    runtime_mode = str(clip_payload.get("runtime_mode") or "")
                     clip_indices = [int(item) for item in clip_payload.get("clip_indices", clip_indices)]
-                elif _sa2va_parallel:
+                elif _stage2_parallel:
                     _append_run_log(run_log, "cache_miss", stage="clip_masks", kind="clip_mask", key=key)
-                    sa2va_pending.append(
+                    stage2_pending.append(
                         {
                             "sample": {
                                 "dataset": sample.dataset,
@@ -1277,6 +1380,7 @@ def _run_stage2_samples_cached(
                                 "sentence": sample.sentence,
                                 "frame_dir": str(sample.frame_dir),
                                 "frame_names": list(sample.frame_names),
+                                "anno_ids": list(sample.anno_ids) if sample.anno_ids else None,
                             },
                             "key": key,
                             "clip_indices": clip_indices,
@@ -1304,6 +1408,7 @@ def _run_stage2_samples_cached(
                         if isinstance(prediction, dict)
                         else ""
                     )
+                    runtime_mode = _prediction_runtime_mode(prediction, default=_stage2_backend_runtime_mode(cfg))
                     _write_mask_cache(
                         cache_dir=clip_cache_dir,
                         mask_name="clip_masks.npy",
@@ -1314,6 +1419,7 @@ def _run_stage2_samples_cached(
                             "stage1_fingerprint": stage1_fp,
                             "clip_indices": clip_indices,
                             "prediction_text": prediction_text,
+                            "runtime_mode": runtime_mode,
                         },
                     )
                     _append_run_log(run_log, "cache_write", stage="clip_masks", kind="clip_mask", key=key)
@@ -1321,54 +1427,64 @@ def _run_stage2_samples_cached(
                 context["clip_indices"] = clip_indices
                 context["clip_mask_path"] = clip_mask_path
                 context["prediction_text"] = prediction_text
+                context["backend_runtime_mode"] = runtime_mode
                 clipped_contexts.append(context)
             except Exception as exc:
-                state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                state.record_skip(key, f"stage2_failed:{_error_type_name(exc)}:{exc}")
                 _append_run_log(
                     run_log,
                     "sample_failed",
                     stage="stage2",
                     key=key,
-                    error_type=type(exc).__name__,
+                    error_type=_error_type_name(exc),
                     error_message=str(exc),
                 )
                 stage2_failed += 1
 
-        # Phase 3b: Parallel Sa2VA clip mask execution.
-        if sa2va_pending:
-            worker_count = cfg.runtime.sa2va_parallel_workers
+        # Phase 3b: Parallel Stage2 clip mask execution.
+        if stage2_pending:
+            worker_count = cfg.runtime.stage2_parallel_workers
             if worker_count < 0:
-                worker_count = _sa2va_worker_count(len(sa2va_pending))
+                worker_count = _stage2_worker_count(cfg, len(stage2_pending))
             _append_run_log(
                 run_log,
-                "batch_sa2va",
+                "batch_stage2_backend",
                 stage="clip_masks",
+                backend=cfg.backend.name,
                 worker_count=worker_count,
-                pending_count=len(sa2va_pending),
+                pending_count=len(stage2_pending),
             )
             try:
                 import multiprocessing
                 ctx = multiprocessing.get_context("spawn")
-                _sa2va_chunk_size = 50
+                _stage2_chunk_size = 50
                 outcomes: list[dict[str, object]] = []
+                if cfg.backend.name == "sa2va":
+                    initializer = _init_sa2va_worker
+                    initargs = (str(cfg.backend.model_path), cfg.method.resize_long_edge)
+                    worker_fn = _sa2va_clip_mask_worker
+                else:
+                    initializer = _init_stage2_backend_worker
+                    initargs = (cfg.backend.name, _stage2_worker_cfg_payload(cfg), cfg.method.resize_long_edge)
+                    worker_fn = _stage2_backend_clip_mask_worker
                 with ProcessPoolExecutor(
                     max_workers=worker_count,
                     mp_context=ctx,
-                    initializer=_init_sa2va_worker,
-                    initargs=(str(cfg.backend.model_path), cfg.method.resize_long_edge),
+                    initializer=initializer,
+                    initargs=initargs,
                 ) as pool:
-                    for _chunk_start in range(0, len(sa2va_pending), _sa2va_chunk_size):
-                        _chunk = sa2va_pending[_chunk_start : _chunk_start + _sa2va_chunk_size]
+                    for _chunk_start in range(0, len(stage2_pending), _stage2_chunk_size):
+                        _chunk = stage2_pending[_chunk_start : _chunk_start + _stage2_chunk_size]
                         try:
-                            outcomes.extend(pool.map(_sa2va_clip_mask_worker, _chunk, chunksize=1))
+                            outcomes.extend(pool.map(worker_fn, _chunk, chunksize=1))
                         except Exception:
                             for _entry in _chunk:
                                 try:
-                                    outcomes.append(_sa2va_clip_mask_worker(_entry))
+                                    outcomes.append(worker_fn(_entry))
                                 except Exception as _exc:
                                     outcomes.append({"status": "failed", "error_message": str(_exc)})
                 # Merge parallel results back into clipped_contexts.
-                for payload, outcome in zip(sa2va_pending, outcomes):
+                for payload, outcome in zip(stage2_pending, outcomes):
                     oc_key = str(payload["key"])
                     status = str(outcome.get("status") or "")
                     if status == "ok":
@@ -1378,28 +1494,33 @@ def _run_stage2_samples_cached(
                                 octx["clip_indices"] = [int(i) for i in outcome.get("clip_indices", payload["clip_indices"])]
                                 octx["clip_mask_path"] = Path(str(payload["clip_mask_path"]))
                                 octx["prediction_text"] = str(outcome.get("prediction_text") or "")
+                                octx["backend_runtime_mode"] = str(outcome.get("runtime_mode") or "")
                                 clipped_contexts.append(octx)
                                 _append_run_log(run_log, "cache_write", stage="clip_masks", kind="clip_mask", key=oc_key)
                                 break
                     else:
                         error_msg = str(outcome.get("error_message") or status)
-                        state.record_skip(oc_key, f"stage2_failed:Sa2VA:{error_msg}")
+                        state.record_skip(oc_key, f"stage2_failed:{cfg.backend.name}:{error_msg}")
                         _append_run_log(
                             run_log, "sample_failed", stage="stage2", key=oc_key,
-                            error_type="Sa2VAWorkerError", error_message=error_msg,
+                            error_type=f"{cfg.backend.name}_worker_error", error_message=error_msg,
                         )
                         stage2_failed += 1
             except Exception as exc:
-                for payload in sa2va_pending:
+                for payload in stage2_pending:
                     oc_key = str(payload["key"])
-                    state.record_skip(oc_key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                    state.record_skip(oc_key, f"stage2_failed:{_error_type_name(exc)}:{exc}")
                     _append_run_log(
                         run_log, "sample_failed", stage="stage2", key=oc_key,
-                        error_type=type(exc).__name__, error_message=str(exc),
+                        error_type=_error_type_name(exc), error_message=str(exc),
                     )
                     stage2_failed += 1
-        _release_sa2va_runtime()
-        _sa2va_elapsed = time.perf_counter() - _sa2va_start
+        if cfg.backend.name == "sa2va":
+            _release_sa2va_runtime()
+        else:
+            _close_segmenter_runtime(segmenter)
+            segmenter = None
+        _stage2_elapsed = time.perf_counter() - _stage2_start
 
         # Phase 4: SAM2 full-video propagation.
         _sam2_start = time.perf_counter()
@@ -1419,6 +1540,7 @@ def _run_stage2_samples_cached(
                 clip_mask_path = Path(context["clip_mask_path"])
                 clip_masks = np.load(clip_mask_path)
                 prediction_text = str(context.get("prediction_text") or "")
+                backend_runtime_mode = str(context.get("backend_runtime_mode") or "")
                 full_mask_path: Path | None = None
                 warnings: list[str] = []
                 full_fp = clip_fp
@@ -1497,6 +1619,7 @@ def _run_stage2_samples_cached(
                 result = StageTwoResult(
                     sample_key=key,
                     backend=cfg.backend.name,
+                    backend_runtime_mode=backend_runtime_mode,
                     stage1_artifact=str((stage1_artifact_dir / artifact_name(key)).relative_to(run_dir)),
                     clip_indices=clip_indices,
                     clip_mask_path=str(clip_mask_path.relative_to(run_dir)),
@@ -1512,13 +1635,13 @@ def _run_stage2_samples_cached(
                 context["warnings"] = warnings
                 full_contexts.append(context)
             except Exception as exc:
-                state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                state.record_skip(key, f"stage2_failed:{_error_type_name(exc)}:{exc}")
                 _append_run_log(
                     run_log,
                     "sample_failed",
                     stage="stage2",
                     key=key,
-                    error_type=type(exc).__name__,
+                    error_type=_error_type_name(exc),
                     error_message=str(exc),
                 )
                 stage2_failed += 1
@@ -1615,6 +1738,7 @@ def _run_stage2_samples_cached(
                             result = StageTwoResult(
                                 sample_key=key,
                                 backend=cfg.backend.name,
+                                backend_runtime_mode=str(context_match.get("backend_runtime_mode") or ""),
                                 stage1_artifact=str((stage1_artifact_dir / artifact_name(key)).relative_to(run_dir)),
                                 clip_indices=[int(i) for i in context_match["clip_indices"]],
                                 clip_mask_path=str(Path(context_match["clip_mask_path"]).relative_to(run_dir)),
@@ -1627,7 +1751,7 @@ def _run_stage2_samples_cached(
                             stage2_completed += 1
                             full_contexts.append(context_match)
                     except Exception as exc:
-                        state.record_skip(key, f"stage2_failed:{type(exc).__name__}:{exc}")
+                        state.record_skip(key, f"stage2_failed:{_error_type_name(exc)}:{exc}")
                         stage2_failed += 1
                 else:
                     error_msg = str(outcome.get("error", "sam2 worker failed"))
@@ -1637,7 +1761,7 @@ def _run_stage2_samples_cached(
         _sam2_elapsed = time.perf_counter() - _sam2_start
         if gpu_timing is not None:
             gpu_timing.scoring_s = _scoring_elapsed
-            gpu_timing.sa2va_s = _sa2va_elapsed
+            gpu_timing.sa2va_s = _stage2_elapsed
             gpu_timing.sam2_s = _sam2_elapsed
 
         if cfg.runtime.eval_metrics:
@@ -1792,10 +1916,112 @@ def _release_sa2va_runtime() -> None:
         pass
 
 
+def _close_segmenter_runtime(segmenter: object | None) -> None:
+    if segmenter is None:
+        return
+    close = getattr(segmenter, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 def _write_mask_cache(*, cache_dir: Path, mask_name: str, mask_array: np.ndarray, metadata: dict[str, object]) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
     np.save(cache_dir / mask_name, mask_array)
     (cache_dir / "result.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
+
+
+_BACKEND_IDENTITY_CACHE: dict[str, object] | None = None
+
+
+def _backend_identity(cfg) -> dict[str, object]:
+    global _BACKEND_IDENTITY_CACHE
+    if _BACKEND_IDENTITY_CACHE is not None:
+        return dict(_BACKEND_IDENTITY_CACHE)
+    backend = cfg.backend
+    identity: dict[str, object] = {
+        "name": backend.name,
+        "stage2": backend.stage2,
+        "device": backend.device,
+        "cuda_visible_devices": backend.cuda_visible_devices,
+        "hf_offline": backend.hf_offline,
+    }
+    if backend.name == "sa2va":
+        identity["model_path"] = file_identity(backend.model_path)
+    elif backend.name == "lisa":
+        identity["repo_root"] = file_identity(backend.repo_root)
+        identity["python"] = file_identity(backend.python)
+        identity["predictor_script"] = file_identity(backend.predictor_script)
+        identity["model_path"] = file_identity(backend.model_path)
+        identity["vision_pretrained"] = file_identity(backend.vision_pretrained)
+        identity["vision_tower"] = file_identity(backend.vision_tower)
+        identity["precision"] = backend.precision
+        identity["load_in_8bit"] = backend.load_in_8bit
+        identity["load_in_4bit"] = backend.load_in_4bit
+        identity["worker_enabled"] = backend.worker_enabled
+        identity["worker_max_requests"] = backend.worker_max_requests
+    elif backend.name == "referdino":
+        try:
+            from coast.segmentation.backends.referdino import resolve_referdino_paths, validate_referdino_backend
+
+            config_path, checkpoint_path = resolve_referdino_paths(cfg)
+            runtime_mode = validate_referdino_backend(cfg).runtime.mode
+        except Exception:
+            config_path = backend.config_path
+            checkpoint_path = backend.checkpoint
+            runtime_mode = "broken"
+        identity["repo_root"] = file_identity(backend.repo_root)
+        identity["python"] = file_identity(backend.python)
+        identity["predictor_script"] = file_identity(backend.predictor_script)
+        identity["config_path"] = file_identity(config_path)
+        identity["checkpoint"] = file_identity(checkpoint_path)
+        identity["enable_amp"] = backend.enable_amp
+        identity["runtime_mode"] = runtime_mode
+    else:
+        identity["model_path"] = file_identity(backend.model_path)
+    _BACKEND_IDENTITY_CACHE = dict(identity)
+    return identity
+
+
+def _stage2_worker_count(cfg, job_count: int) -> int:
+    if job_count < 1:
+        return 0
+    if cfg.backend.name == "sa2va":
+        return _sa2va_worker_count(job_count)
+    if cfg.backend.name == "referdino":
+        try:
+            import torch as _torch
+            from coast.env.gpu_monitor import REFERDINO_MODEL_BYTES, get_gpu_free_memory
+
+            _num_gpus = _torch.cuda.device_count()
+            free_bytes = get_gpu_free_memory()
+            per_worker_bytes = REFERDINO_MODEL_BYTES + int(1.5 * 1024**3)
+            available = int(free_bytes * 0.8)
+            workers_by_memory = max(1, available // per_worker_bytes)
+            max_per_gpu = 3
+            max_by_memory = min(workers_by_memory, max_per_gpu * _num_gpus)
+        except Exception:
+            max_by_memory = 2
+        return max(1, min(job_count, max_by_memory, os.cpu_count() or 4))
+    try:
+        import torch as _torch
+
+        gpu_count = max(1, _torch.cuda.device_count())
+        return max(1, min(job_count, gpu_count))
+    except Exception:
+        return max(1, min(job_count, os.cpu_count() or 8))
+
+
+def _stage2_worker_cfg_payload(cfg) -> dict[str, object]:
+    return {
+        "backend": asdict(cfg.backend),
+        "dataset": {
+            "name": cfg.dataset.name,
+            "family": cfg.dataset.family,
+        },
+    }
 
 
 def _scorer_identity(scoring_mode: str, scores_file: str | None, cfg) -> dict[str, object]:
@@ -2023,6 +2249,7 @@ def _sam2_worker_count(job_count: int) -> int:
 
 
 _SA2VA_WORKER_CONTEXT: dict[str, object] | None = None
+_STAGE2_WORKER_CONTEXT: dict[str, object] | None = None
 
 
 def _init_sa2va_worker(sa2va_model_path: str, resize_long_edge: int | None = None) -> None:
@@ -2117,6 +2344,127 @@ def _sa2va_clip_mask_worker(payload: dict[str, object]) -> dict[str, object]:
     return {
         "status": "ok",
         "prediction_text": str(result.get("prediction") or "") if isinstance(result, dict) else "",
+        "clip_indices": clip_indices,
+    }
+
+
+def _init_stage2_backend_worker(backend_name: str, cfg_payload: dict[str, object], resize_long_edge: int | None = None) -> None:
+    global _STAGE2_WORKER_CONTEXT
+    import os as _os
+    import torch as _torch
+
+    _num_gpus = _torch.cuda.device_count()
+    _needed = 8 * 1024**3
+    _gpu_id = 0
+    _start = _os.getpid() % _num_gpus
+    for _offset in range(_num_gpus):
+        _g = (_start + _offset) % _num_gpus
+        _free, _ = _torch.cuda.mem_get_info(_g)
+        if _free >= _needed:
+            _gpu_id = _g
+            break
+    _torch.cuda.set_device(_gpu_id)
+    # Map CUDA logical index → physical GPU for subprocess inheritance.
+    _raw = _os.environ.get("CUDA_VISIBLE_DEVICES", "")
+    _physical_gpus = [int(x.strip()) for x in _raw.split(",") if x.strip()]
+    if _physical_gpus and _gpu_id < len(_physical_gpus):
+        _os.environ["CUDA_VISIBLE_DEVICES"] = str(_physical_gpus[_gpu_id])
+    else:
+        _os.environ["CUDA_VISIBLE_DEVICES"] = str(_gpu_id)
+
+    backend_payload = dict(cfg_payload["backend"])
+    dataset_payload = dict(cfg_payload["dataset"])
+    cfg_view = SimpleNamespace(
+        backend=SimpleNamespace(**backend_payload),
+        dataset=SimpleNamespace(**dataset_payload),
+    )
+    if backend_name == "lisa":
+        from coast.segmentation.backends.lisa import LISASegmenter
+
+        segmenter = LISASegmenter(cfg_view)
+    elif backend_name == "referdino":
+        from coast.segmentation.backends.referdino import ReferDINOSegmenter
+
+        segmenter = ReferDINOSegmenter(cfg_view)
+    else:
+        raise RuntimeError(f"Unsupported stage2 backend worker: {backend_name}")
+    _STAGE2_WORKER_CONTEXT = {
+        "backend_name": backend_name,
+        "segmenter": segmenter,
+        "gpu_id": _gpu_id,
+        "resize_long_edge": resize_long_edge,
+    }
+    atexit.register(_release_stage2_backend_worker_context)
+
+
+def _release_stage2_backend_worker_context() -> None:
+    global _STAGE2_WORKER_CONTEXT
+    if _STAGE2_WORKER_CONTEXT is None:
+        return
+    _close_segmenter_runtime(_STAGE2_WORKER_CONTEXT.get("segmenter"))
+    _STAGE2_WORKER_CONTEXT = None
+
+
+def _stage2_backend_clip_mask_worker(payload: dict[str, object]) -> dict[str, object]:
+    from coast.datasets import SampleEntry
+    from coast.segmentation import normalize_masks_array
+
+    ctx = _STAGE2_WORKER_CONTEXT
+    if ctx is None:
+        raise RuntimeError("Stage2 backend worker context not initialized")
+
+    sample_dict = payload["sample"]
+    sample = SampleEntry(
+        dataset=str(sample_dict["dataset"]),
+        video=str(sample_dict["video"]),
+        exp_id=str(sample_dict["exp_id"]),
+        sentence=str(sample_dict["sentence"]),
+        frame_dir=Path(sample_dict["frame_dir"]),
+        frame_names=list(sample_dict["frame_names"]),
+        anno_ids=list(sample_dict["anno_ids"]) if sample_dict.get("anno_ids") else None,
+    )
+    clip_indices = [int(i) for i in payload["clip_indices"]]
+    clip_fp = str(payload["clip_fp"])
+    clip_cache_dir = Path(str(payload["clip_cache_dir"]))
+    clip_mask_path = Path(str(payload["clip_mask_path"]))
+
+    resize_long_edge = ctx.get("resize_long_edge")
+    frames = _load_sample_frames(sample, int(resize_long_edge) if resize_long_edge else None)
+    clip_indices = [idx for idx in clip_indices if 0 <= idx < len(frames)]
+    if not clip_indices:
+        raise RuntimeError("Stage1 selected no valid clip frames")
+    clip_frames = [frames[idx] for idx in clip_indices]
+
+    prediction = ctx["segmenter"].predict_clip_masks(clip_frames, sample.sentence)
+    raw_masks = prediction.get("masks") if isinstance(prediction, dict) else prediction
+    mask_array = normalize_masks_array(raw_masks)
+    if mask_array is None:
+        raise RuntimeError("Stage2 backend returned invalid clip masks")
+
+    np.save(clip_mask_path, mask_array)
+    clip_cache_dir.mkdir(parents=True, exist_ok=True)
+    prediction_text = (
+        str(prediction.get("prediction_text") or prediction.get("prediction") or "")
+        if isinstance(prediction, dict)
+        else ""
+    )
+    runtime_mode = _prediction_runtime_mode(prediction, default="")
+    _write_mask_cache(
+        cache_dir=clip_cache_dir,
+        mask_name="clip_masks.npy",
+        mask_array=mask_array,
+        metadata={
+            "fingerprint": clip_fp,
+            "sample_key": str(payload.get("key") or ""),
+            "clip_indices": clip_indices,
+            "prediction_text": prediction_text,
+            "runtime_mode": runtime_mode,
+        },
+    )
+    return {
+        "status": "ok",
+        "prediction_text": prediction_text,
+        "runtime_mode": runtime_mode,
         "clip_indices": clip_indices,
     }
 
@@ -2281,11 +2629,19 @@ def _metric_line_exists(metrics_path: Path, key: str) -> bool:
 
 
 def build_segmenter(cfg):
-    if cfg.backend.name != "sa2va":
-        raise ConfigError(f"Stage2 currently supports only backend=sa2va, got {cfg.backend.name!r}")
-    from coast.segmentation.sa2va import Sa2VASegmenter
+    if cfg.backend.name == "sa2va":
+        from coast.segmentation.sa2va import Sa2VASegmenter
 
-    return Sa2VASegmenter(model_path=Path(cfg.backend.model_path))
+        return Sa2VASegmenter(model_path=Path(cfg.backend.model_path))
+    if cfg.backend.name == "lisa":
+        from coast.segmentation.backends.lisa import LISASegmenter
+
+        return LISASegmenter(cfg)
+    if cfg.backend.name == "referdino":
+        from coast.segmentation.backends.referdino import ReferDINOSegmenter
+
+        return ReferDINOSegmenter(cfg)
+    raise ConfigError(f"Stage2 backend is not implemented: {cfg.backend.name!r}")
 
 
 def propagate_with_sam2(**kwargs):
@@ -2295,6 +2651,8 @@ def propagate_with_sam2(**kwargs):
 
 
 def _build_scorer(scoring_mode: str, scores_file: str | None, cfg=None) -> object:
+    if scoring_mode == "none":
+        return None
     if scoring_mode == "fake":
         return FakeScorer()
     if scoring_mode == "from-json":
@@ -2343,7 +2701,37 @@ def _build_scorer(scoring_mode: str, scores_file: str | None, cfg=None) -> objec
     raise ConfigError(f"Unsupported scoring mode: {scoring_mode}")
 
 
+def _prediction_runtime_mode(prediction: object, default: str = "") -> str:
+    if not isinstance(prediction, dict):
+        return default
+    value = prediction.get("runtime_mode") or prediction.get("backend_runtime_mode") or default
+    return str(value or "")
+
+
+def _error_type_name(exc: BaseException) -> str:
+    category = getattr(exc, "category", None)
+    if category:
+        return str(category)
+    return type(exc).__name__
+
+
+def _stage2_backend_runtime_mode(cfg) -> str:
+    if cfg.backend.name == "referdino":
+        try:
+            from coast.segmentation.backends.referdino import validate_referdino_backend
+
+            return validate_referdino_backend(cfg).runtime.mode
+        except Exception:
+            return "broken"
+    if cfg.backend.name == "lisa":
+        return "worker" if cfg.backend.worker_enabled else "subprocess"
+    if cfg.backend.name == "sa2va":
+        return "builtin"
+    return ""
+
+
 def cmd_experiments(args: argparse.Namespace) -> int:
+    """Manage the paper experiment catalog: list, show, status, run, export."""
     manifest = load_manifest()
 
     if args.exp_action == "list":
@@ -2449,6 +2837,7 @@ def cmd_experiments(args: argparse.Namespace) -> int:
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
+    """Run parameter sweeps from config files in configs/sweeps/."""
     import yaml
 
     path = Path(args.sweep)
@@ -2505,6 +2894,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
+    """Analyze completed runs and output aggregate metrics."""
     paths = [Path(item) for item in args.runs]
     summary = analyze_runs(paths)
     if args.out:
@@ -2514,6 +2904,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 
 
 def cmd_export_keys(args: argparse.Namespace) -> int:
+    """Export dataset keys to a text file."""
     data_root = os.environ.get("COAST_DATA_ROOT")
     if not data_root:
         raise ConfigError("COAST_DATA_ROOT is required for export-keys")
@@ -2564,6 +2955,7 @@ def _sample_has_metric_gt(sample, gt_resources: dict[str, dict]) -> bool:
 
 
 def cmd_validate_keys(args: argparse.Namespace) -> int:
+    """Validate that keys exist in the dataset."""
     data_root = os.environ.get("COAST_DATA_ROOT")
     if not data_root:
         raise ConfigError("COAST_DATA_ROOT is required for validate-keys")
@@ -2604,6 +2996,7 @@ def cmd_validate_keys(args: argparse.Namespace) -> int:
 
 
 def cmd_web(args: argparse.Namespace) -> int:
+    """Start the COAST web UI for run observability and review."""
     import uvicorn
 
     uvicorn.run("coast.web.app:app", host=args.host, port=args.port, reload=args.reload)
@@ -2611,6 +3004,7 @@ def cmd_web(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """COAST RefVOS experiment toolkit entry point."""
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

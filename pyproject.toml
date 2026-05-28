@@ -7,16 +7,31 @@ name = "coast-refvos"
 version = "0.1.0"
 description = "COAST: reproducible and extensible RefVOS experiment toolkit."
 readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "lynxist-mkp"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "fastapi>=0.115,<1",
-    "jinja2>=3.1",
-    "numpy>=1.26",
+    "jinja2>=3.1,<4",
+    "numpy>=1.26,<2",
     "numba>=0.61,<1",
-    "packaging>=24",
-    "python-multipart>=0.0.9",
-    "pyyaml>=6.0.2",
-    "pycocotools>=2.0.8",
+    "packaging>=24,<25",
+    "python-multipart>=0.0.9,<1",
+    "pyyaml>=6.0.2,<7",
+    "pycocotools>=2.0.8,<3",
     "uvicorn>=0.32,<1",
 ]
 
@@ -34,6 +49,11 @@ gpu = [
     "transformers>=4.56,<5",
     "vllm>=0.10,<0.11",
 ]
+
+[project.urls]
+Homepage = "https://github.com/<org>/COAST"
+Repository = "https://github.com/<org>/COAST.git"
+"Issue Tracker" = "https://github.com/<org>/COAST/issues"
 
 [project.scripts]
 coast = "coast.cli:main"
@@ -65,4 +85,28 @@ dev = [
     "httpx>=0.28",
     "pillow>=10",
     "pytest>=8.0",
+    "ruff>=0.11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = ["-v", "--tb=short"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "W",   # pycodestyle warnings
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by formatter)
+    "B008",  # do not perform function calls in argument defaults
 ]

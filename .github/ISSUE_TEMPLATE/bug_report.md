@@ -1,0 +1,26 @@
+---
+name: Bug report
+about: Report a bug or unexpected behavior
+title: "[Bug] "
+labels: bug
+---
+
+**Describe the bug**
+A clear description of what the bug is.
+
+**To Reproduce**
+Steps to reproduce the behavior:
+
+1. Run command: `...`
+2. See error: `...`
+
+**Expected behavior**
+What you expected to happen.
+
+**Environment:**
+- COAST version: run `uv run coast doctor`
+- Python version: `python --version`
+- GPU model and CUDA version (if applicable)
+
+**Additional context**
+Add any other context about the problem here.

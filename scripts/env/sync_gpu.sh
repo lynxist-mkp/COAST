@@ -7,7 +7,7 @@ if [[ "${1:-}" == "--dry-run" ]]; then
 fi
 
 TORCH_BACKEND="${UV_TORCH_BACKEND:-auto}"
-export UV_CACHE_DIR="${UV_CACHE_DIR:-/mnt/csip-500/share/fuyijun/.uv-cache}"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-${HOME}/.uv-cache}"
 echo "UV_CACHE_DIR=${UV_CACHE_DIR}"
 
 run_cmd() {

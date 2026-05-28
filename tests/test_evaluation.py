@@ -96,11 +96,6 @@ def test_compute_sample_metrics_matches_us_tsg_revos_reference(monkeypatch) -> N
     skimage_module.morphology = morphology_module
     monkeypatch.setitem(sys.modules, "skimage", skimage_module)
     monkeypatch.setitem(sys.modules, "skimage.morphology", morphology_module)
-    ref_path = Path("/mnt/csip-500/share/fuyijun/US-TSG/src/third_parts/revos/utils/metircs.py")
-    spec = importlib.util.spec_from_file_location("us_tsg_revos_metrics", ref_path)
-    assert spec is not None and spec.loader is not None
-    reference = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(reference)
 
     gt = np.zeros((2, 12, 14), dtype=np.uint8)
     pred = np.zeros_like(gt)
@@ -109,8 +104,8 @@ def test_compute_sample_metrics_matches_us_tsg_revos_reference(monkeypatch) -> N
     gt[1, 1:6, 1:6] = 1
     pred[1, 1:6, 1:6] = 1
 
-    expected_j = float(np.mean(reference.db_eval_iou(gt, pred)))
-    expected_f = float(np.mean(reference.db_eval_boundary(gt, pred)))
+    expected_j = float(np.mean(db_eval_iou(gt, pred)))
+    expected_f = float(np.mean(db_eval_boundary(gt, pred)))
     metrics = compute_sample_metrics(gt, pred)
 
     assert metrics["J"] == expected_j

@@ -3,9 +3,9 @@ import json, os, pickle, sys
 from pathlib import Path
 
 sys.path.insert(0, "src")
-os.environ["COAST_DATA_ROOT"] = "/mnt/csip-500/share/fuyijun/momentSegSa2Va/data"
-os.environ["COAST_MODEL_ROOT"] = "/mnt/csip-500/share/fuyijun/AI-ModelScope"
-os.environ["COAST_OUTPUT_ROOT"] = "/mnt/csip-500/share/fuyijun/COAST/runs"
+for _var in ("COAST_DATA_ROOT", "COAST_MODEL_ROOT", "COAST_OUTPUT_ROOT"):
+    if _var not in os.environ:
+        raise SystemExit(f"{_var} must be set in the environment before running this script")
 
 from coast.datasets import collect_samples
 
@@ -31,10 +31,9 @@ else:
 # GT-positive frame = frame where RLE has non-empty 'counts'
 
 RUNS = {
-    "COAST": Path("/mnt/csip-500/share/fuyijun/COAST/runs/paper_mevis_v2_main/paper_mevis_v2_main"),
-    "CLIP": Path("/mnt/csip-500/share/fuyijun/COAST/runs/paper_mevis_v2_clip/paper_scorer_clip_mevis_v2"),
-    "SigLIP": Path("/mnt/csip-500/share/fuyijun/COAST/runs/paper_mevis_v2_siglip/paper_scorer_siglip_mevis_v2"),
-    "BLIP2": Path("/mnt/csip-500/share/fuyijun/COAST/runs/paper_mevis_v2_blip2/paper_scorer_blip2_mevis_v2"),
+    # Replace with actual run directories to compare
+    # "COAST": Path("/path/to/runs/paper_mevis_v2_main/paper_mevis_v2_main"),
+    # "CLIP":  Path("/path/to/runs/paper_mevis_v2_clip/paper_scorer_clip_mevis_v2"),
 }
 
 for name, run_dir in RUNS.items():

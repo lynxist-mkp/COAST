@@ -31,6 +31,10 @@
   - 结构化 clause 输出、规则 fallback、稳定 cache signature、batch precompute。
 - `src/coast/segmentation/sa2va.py`
   - 稳定的 Sa2VA clip segmentation。
+- `src/coast/segmentation/backends/`
+  - `lisa.py` — LISA 外部后端 (持久 worker)
+  - `referdino.py` — ReferDINO 外部后端 (subprocess)
+  - `common.py` — 子进程/帧转储/环境变量共享基础设施
 - `src/coast/segmentation/sam2.py`
   - clip mask 到全视频 mask 的传播。
 - `src/coast/cli/__init__.py`
@@ -45,12 +49,10 @@
 ### 当前最明显的继承缺口
 
 - `qframe_use_gumbel`、`qframe_query_aware`、`qframe_multi_res` 已进入 config/cache 指纹，但当前主代码没有把它们做成等价可运行能力。
-- `configs/backend/*.yaml` 已经声明多个 backend，但 `src/coast/cli/__init__.py` 里的 `build_segmenter()` 仍然只支持 `sa2va`。
-- COAST 还没有 `wrap_rvos`/wrap-B 这类“统一外部 RVOS backend 对比链路”。
+- `build_segmenter()` 现已支持 `sa2va`、`lisa`、`referdino` 三个后端。
+- COAST 还没有 `wrap_rvos`/wrap-B 这类”统一外部 RVOS backend 对比链路”（`backend_swap` 实验组已通过 experiment registry 部分覆盖）。
 - COAST 还没有承接 `paper_suite`、nightly sweep、baseline-vs-two-stage 这类成套实验编排。
 - COAST Web 还没有 sample 级 manifest/comparison 输出契约。
-
-这些缺口不等于“要把 US-TSG 整仓照搬过来”，而是说明 COAST 还没有把相关基础能力重构成自己可维护的正式接口。
 
 ## 继承原则
 
@@ -197,15 +199,16 @@
 
 - [ ] **Step 1: 先做内部 backend，再做外部 wrapper**
 
-顺序：
-1. `mllm-sam2`
-2. `sam3lite`
-3. `lisa`
-4. `referdino`
+当前状态：
+- `sa2va` ✓ 已完成
+- `lisa` ✓ 已完成（持久 worker 模式）
+- `referdino` ✓ 已完成（subprocess 模式），已在 RTX 5090 上验证
+- `mllm-sam2` ○ 待实现
+- `sam3lite` ○ 待实现
 
 原因：
-- `mllm-sam2` 和 `sam3lite` 更容易在 COAST 内部形成统一接口。
-- `lisa` / `referdino` 依赖外部仓库、额外前处理和更多兼容层，应该后移。
+- `lisa` / `referdino` 已优先完成，因为它们复用 COAST 现有缓存和 SAM2 链路。
+- `mllm-sam2` 和 `sam3lite` 排后。
 
 - [ ] **Step 2: 统一 backend 契约**
 

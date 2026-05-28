@@ -12,7 +12,7 @@ from coast.config import MethodConfig
 from coast.datasets import SampleEntry
 from coast.methods.mosaic import build_mosaic_groups
 
-DEFAULT_LONGCLIP_ROOT = Path("/mnt/csip-500/share/fuyijun/Long-CLIP")
+DEFAULT_LONGCLIP_ROOT = Path.home() / "Long-CLIP"
 
 _LONGCLIP_MODULE: Any | None = None
 _LONGCLIP_MODEL: Any | None = None

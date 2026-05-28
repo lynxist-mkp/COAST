@@ -1,18 +1,18 @@
 # Stage2 修复路径真实 Run 基准
 
-本文记录 COAST `retry-mode missing` 修复路径在真实 `MeViS V1` run 上的准确性和速度结果，作为 [src/coast/cli/__init__.py](/mnt/csip-500/share/fuyijun/COAST/src/coast/cli/__init__.py) 中 `ProcessPoolExecutor` 并行修复的验证说明。
+本文记录 COAST `retry-mode missing` 修复路径在真实 `MeViS V1` run 上的准确性和速度结果，作为 [src/coast/cli/__init__.py](/path/to/COAST/src/coast/cli/__init__.py) 中 `ProcessPoolExecutor` 并行修复的验证说明。
 
 ## 测试对象
 
-- 真实 run: `/mnt/csip-500/share/fuyijun/coast-runs/paper_mevis_v1_main/full-mevis-v1-gpu2`
+- 真实 run: `/path/to/coast-runs/paper_mevis_v1_main/full-mevis-v1-gpu2`
 - 真实 run 状态:
   - `stage2_completed = 206`
   - `stage2_failed = 0`
   - `metrics_count = 206`
   - `missing_gt = 0`
 - 验证脚本:
-  - [scripts/reports/verify_run.py](/mnt/csip-500/share/fuyijun/COAST/scripts/reports/verify_run.py)
-  - [scripts/reports/analyze_failures.py](/mnt/csip-500/share/fuyijun/COAST/scripts/reports/analyze_failures.py)
+  - [scripts/reports/verify_run.py](/path/to/COAST/scripts/reports/verify_run.py)
+  - [scripts/reports/analyze_failures.py](/path/to/COAST/scripts/reports/analyze_failures.py)
 
 ## 准确性
 

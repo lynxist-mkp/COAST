@@ -14,7 +14,7 @@ UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 
 这会安装当前与官方 wheel 兼容的 GPU 版本窗口：`torch>=2.7,<2.9`、`torchvision>=0.22,<0.24`、`ftfy>=6.3`、`pillow>=10`、`setuptools<81`，以及 `vllm>=0.10,<0.11`，并通过 `uv pip --torch-backend=auto` 执行。这些上界是为了让 COAST 保持在 Dao-AILab 官方 FlashAttention v2.8.3 wheel 矩阵内，并不绑定某一种 GPU 架构。`ftfy` 和 `setuptools<81` 用于满足 Long-CLIP 的 tokenizer/runtime 导入要求。FlashAttention 会从匹配的官方 GitHub release wheel 单独安装，COAST 不会悄悄从源码编译它。如需覆盖 uv 的后端选择，请设置 `UV_TORCH_BACKEND=cu128`、`cu129` 或 `cu130`。
 
-脚本默认将 `UV_CACHE_DIR` 设为 `/mnt/csip-500/share/fuyijun/.uv-cache/`。只有在你想把大型 GPU wheel 缓存放到别处时才覆盖它。
+脚本默认将 `UV_CACHE_DIR` 设为 `/path/to/.uv-cache/`。只有在你想把大型 GPU wheel 缓存放到别处时才覆盖它。
 
 只在调试时设置 `COAST_SKIP_FLASH_ATTN=1`。`coast doctor --strict-gpu` 会把这视为不完整的性能环境，并把它当作完整 GPU 运行时栈验证的一部分。
 
@@ -22,9 +22,9 @@ UV_TORCH_BACKEND=auto scripts/env/sync_gpu.sh
 
 ```bash
 export COAST_DATA_ROOT=/path/to/momentSegSa2Va/data
-export COAST_MODEL_ROOT=/mnt/csip-500/share/fuyijun/AI-ModelScope
+export COAST_MODEL_ROOT=/path/to/AI-ModelScope
 export COAST_OUTPUT_ROOT=/path/to/coast/runs
-export COAST_LONGCLIP_ROOT=/mnt/csip-500/share/fuyijun/Long-CLIP
+export COAST_LONGCLIP_ROOT=/path/to/Long-CLIP
 ```
 
 `COAST_DATA_ROOT` 可以指向 `momentSegSa2Va/data`，也可以直接指向 `momentSegSa2Va/data/video_datas`；COAST 会把后者规范化。
@@ -51,6 +51,15 @@ uv run coast doctor --strict-gpu
 - `openai/clip-vit-large-patch14`
 - 可选的 LISA 和 Chat-UniVi 模型目录
 
+## 外部 Backend 仓库
+
+`lisa` 和 `referdino` backend 需要外部 Git 仓库：
+
+- **ReferDINO**：`../ReferDINO`（相对于 COAST 项目根），需要 `.venv/`、`tools/predict_clip.py`、`ckpt/`、`pretrained/`。RTX 5090 环境需升级 PyTorch 到 cu129 并重编译 MSDA 扩展，详见 [docs/adding_backend.md](adding_backend.md)。
+- **LISA**：`../LISA`，需要 `.venv/`、`tools/predict_clip_worker.py`。
+
+使用 `uv run coast doctor --backend <name>` 检查外部仓库状态。
+
 ## COAST Web
 
 推荐本机单用户启动方式：
@@ -63,7 +72,7 @@ uv run coast web --host 127.0.0.1 --port 8123
 
 ## 默认索引根与缓存
 
-- 如果没有显式设置 `COAST_OUTPUT_ROOT`，Web 默认索引 `/mnt/csip-500/share/fuyijun/coast-runs`
+- 如果没有显式设置 `COAST_OUTPUT_ROOT`，Web 默认索引 `/path/to/coast-runs`
 - snapshot cache 位于 Web 本地 cache root：`${XDG_CACHE_HOME:-~/.cache}/coast/web`
 - review data 位于 `${XDG_CACHE_HOME:-~/.cache}/coast/web/app-data/reviews.sqlite3`
 - run artifacts 在 Web 中保持只读，不会写回 run 目录

@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use COAST in your research, please cite the following paper."
+title: "COAST: ..."  # TODO: update with actual paper title
+authors:
+  # TODO: fill in actual author names
+  - family-names: ""
+    given-names: ""
+repository-code: "https://github.com/<org>/COAST"
+license: MIT
+preferred-citation:
+  type: article
+  status: preprint
+  # TODO: update with DOI, journal/conference, year after acceptance
+  title: "COAST: ..."
+  authors:
+    - family-names: ""
+      given-names: ""
